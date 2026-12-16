@@ -6,4 +6,11 @@
     .dw gtwy_start_alive.events
     .db :gtwy_start_alive.events
 
+    sep #$20
+    lda #2
+    sta.w GLOBAL.currentScene
+    rep #$20
+    lda #2
+    sta.w GLOBAL.sceneRow
+
     DIE

@@ -1,7 +1,7 @@
 <chapter name="endg_move12">
 	<timeline>
-		<timestart min="24" second="0" ms="207" frame="43163" />
-		<timeend min="24" second="3" ms="477" frame="43261" />
+		<timestart min="24" second="0" ms="205" frame="43163" />
+		<timeend min="24" second="3" ms="475" frame="43261" />
 	</timeline>
 	<params />
 	<macros />

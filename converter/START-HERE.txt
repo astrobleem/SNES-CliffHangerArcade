@@ -1,0 +1,28 @@
+Cliff Hanger Arcade for SNES
+
+1. Extract the entire ZIP into a writable folder.
+2. Use Python 3.10 or newer with Tk, Pillow and NumPy. On Windows, if you
+   have Python with Tk, run python -m pip install -r requirements.txt
+   in the extracted folder. The launcher can also use an existing uv.
+3. Open converter/GenerateMSUData.bat or run python converter/gui.py.
+4. On Generate choose your Cliff Hanger Daphne framefile and FFmpeg
+   executable. The framefile should point to a single MPEG-2 video with
+   matching Ogg audio. Alternatively, leave Framefile blank and choose both
+   sources directly if your video begins at laserdisc frame zero.
+5. Keep all scenes and phases enabled. Start with Tile-Aware, 8 palettes,
+   512 tiles and no dithering. Click Generate. Leave the app open until done.
+6. Keep the SFC, MSU and all PCM files in distribution together. Load the
+   SFC from there with an MSU-1 capable emulator or cartridge.
+
+To verify a full set, run this from the extracted folder:
+
+python tools/verify_msu.py distribution/CliffHangerArcade.msu --require-complete --require-audio
+
+The ROM in distribution already contains all 265 chapter entries and the
+timed prompts. Old media packs use different cuts. Regenerate the media
+from your own capture. A full conversion requires several GB of free space.
+
+The editor can save custom event XML. That changes the game's prompts
+only after you compile a new ROM in the complete source checkout.
+
+https://github.com/astrobleem/SNES-CliffHangerArcade/tree/fix/cliff-playback

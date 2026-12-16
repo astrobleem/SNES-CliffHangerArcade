@@ -16,7 +16,7 @@
 -   sta this.name-1,x
     dex
     bne - 
-  stz this.name + NAMEINPUT.LENGTH + 1
+  stz this.name + NAMEINPUT.LENGTH
   rts
 
   /**
@@ -59,38 +59,38 @@
   rep #$31
   ldx #INPUT.DEVICE.ID.0
   jsr core.input.get.trigger
-  and.w #JOY_DIR_UP
+  and.w #(JOY_DIR_UP | JOY_DIR_DOWN | JOY_DIR_LEFT | JOY_DIR_RIGHT)
+  beq _nameDone
+  pha
+  lda this.cursor.position
+  and.w #$ff
+  tay
+  tyx
+  sep #$20
+  lda this.name,x
+  ldx #1
+- cmp.l _initialGlyphs,x
   beq +
-    lda this.cursor.position
-    and.w #$ff
-    tax
-    sep #$20
-    lda this.name,x
-    inc a
-    cmp #NAMEINPUT.CHAR.END+1
-    bcc ++
-      lda #NAMEINPUT.CHAR.START
-++
-    sta this.name,x
-+
-  rep #$31
-  ldx #INPUT.DEVICE.ID.0
-  jsr core.input.get.trigger
-  and.w #JOY_DIR_DOWN
+    inx
+    cpx #30
+    bcc -
++ rep #$31
+  pla
+  and.w #(JOY_DIR_UP | JOY_DIR_RIGHT)
   beq +
-    lda this.cursor.position
-    and.w #$ff
-    tax
-    sep #$20
-    lda this.name,x
-    dec a
-    cmp #NAMEINPUT.CHAR.START
-    bcs ++
-      lda #NAMEINPUT.CHAR.END
-++
-    sta this.name,x
-+
+    inx
+    bra ++
++ dex
+++ sep #$20
+  lda.l _initialGlyphs,x
+  tyx
+  sta this.name,x
+_nameDone:
   rts
+
+  ; Match game.lua's initial_entry_string with one wrap glyph on each side.
+_initialGlyphs:
+  .db "?ABCDEFGHIJKLMNOPQRSTUVWXYZ *?A"
 
   /**
   * returns name

@@ -1,111 +1,50 @@
-# Super Dragon's Lair Arcade (SNES)
+# Cliff Hanger Arcade for SNES
 
-![Complete Package](schwag/complete_package.png)
+An NTSC SNES port built on the Super Dragon’s Lair Arcade and [Super Road Blaster](https://github.com/snesdev0815/SNES-SuperRoadBlaster) engines. The ROM drives an MSU-1 video stream and separate PCM tracks. Supply your own Cliff Hanger video and audio.
 
-**Super Dragon's Lair Arcade** is a full-motion-video (FMV) game for the Super Nintendo Entertainment System, built on the [Super Road Blaster](https://github.com/snesdev0815/SNES-SuperRoadBlaster) engine by snesdev0815. It runs on real NTSC SNES hardware with MSU-1 audio/video on SD2SNES/FXPAK Pro.
+**Use the ROM and media from the same build.** This version changes clip boundaries, input windows, and checkpoints. Rebuild the MSU and PCM files even if an older pack boots.
 
-This is a faithful recreation of the 1983 arcade classic — the legendary laserdisc adventure, now on your SNES, complete with authentic packaging and documentation that would feel right at home on a store shelf in 1993.
+## Getting started
 
-## Gameplay
+- With the converter kit, extract the ZIP to a writable folder and run `converter/GenerateMSUData.bat` on Windows or `python3 converter/gui.py` on Linux. Choose your single-segment Daphne framefile and FFmpeg executable on the Generate tab. Leave all scenes selected and click **Generate**.
+- From a source checkout, see [BUILD.md](BUILD.md) for the Linux and WSL build, dependencies and automated tests.
+- Keep `CliffHangerArcade.sfc`, `CliffHangerArcade.msu` and all numbered `.pcm` files together. Load the ROM from `distribution/` in an MSU-1 capable emulator or on a compatible cartridge.
 
-![Gameplay Preview](SomeGamePlay.gif)
+## Controls
 
-## What's in the Box
+| Input | During play | Menus |
+| --- | --- | --- |
+| D-pad | Match the arrow | Move the cursor or change a selection |
+| A | Hands | Confirm |
+| B | Feet | Back |
+| Start | Pause or resume | Spend a credit to continue |
+| Select | Insert a credit, including while paused | Insert a credit |
 
-Your complete Super Dragon's Lair Arcade package includes:
+Arcade starts with six attempts. A correct press clears the prompt and lets the footage continue to the cut. The wrong moves listed in the game data fail immediately. Unrelated buttons are ignored. A missed prompt fails when its input window closes. A continue restores six attempts at the saved checkpoint and keeps the score.
 
-- **Game Cartridge** - The SNES ROM with MSU-1 enhancement chip support
-- **User Manual** - Complete 4-page instruction booklet with story, controls, and survival guide
-- **Holographic Trading Card** - Collectible card featuring Dirk the Daring
-- **Soundtrack CD** - Original arcade audio tracks in CD quality
-- **Sticker Sheet** - Dragon's Lair themed stickers
-- **Warranty Card** - Official product registration
-- **Upcoming Releases Preview** - Sneak peek at future titles
+Each correct decision earns 5,000 points and each completed scene earns 10,000. The 194 decisions and eight scenes total 1,050,000 points on a perfect run. Qualifying scores go to the five-entry SRAM leaderboard.
 
-> [!NOTE]
-> All schwag materials are available in the [`schwag/`](schwag) directory for your enjoyment and nostalgia.
+## Scene Select
 
-## Features
+Open **Options → Scene Select**. Use Left or Right to choose a scene and A to start. Play continues in order from that scene. After a minute of inactivity the title menu demonstrates Casino Heist, shows High Scores, and returns to the menu. Press any button to leave the demo.
 
-### Engine (inherited from Super Road Blaster)
-- Written purely in 65816 assembly with a custom object-oriented framework
-- Dynamic allocation of work RAM, video RAM, color palettes, and DMA channels
-- MSU-1 full-motion video playback at 23.976 fps with per-chapter audio tracks
-- SPC700 audio engine with BRR sample playback
-- Script system for cooperative game flow scheduling
+| # | Scene | Prompts |
+| --- | --- | ---: |
+| 1 | Casino Heist | 10 |
+| 2 | The Getaway | 24 |
+| 3 | Rooftops | 30 |
+| 4 | Highway | 40 |
+| 5 | The Castle Battle | 9 |
+| 6 | Finale | 9 |
+| 7 | Finale II | 26 |
+| 8 | Ending | 46 |
 
-### Dragon's Lair Arcade
-- **516 chapters across 29 scenes** covering the complete Dragon's Lair arcade game
-- **3 game modes** — Arcade Mode (13 randomized scenes + dragon finale), Boss Rush (5 boss encounters on loop), Oops, All Traps! (7 environmental hazard scenes on loop)
-- **Randomized scene order** — each playthrough shuffles scenes so no two runs are the same
-- **Full menu system** — Arcade Mode, Boss Rush, Oops All Traps!, Options (High Scores, Sound Test, Scene Select)
-- **Scene select** — jump to any of the 29 scenes directly from the title screen
-- **Attract mode** — automated demo playback after 60 seconds idle on the title screen
-- **Credit/coin system** — SELECT inserts credits during gameplay, continue screen on game over with countdown timer
-- **Pause menu overlay** — shows scene name, score, lives, credits, chapter, and current video frame
-- **40+ event classes** for gameplay — directions, sequences, checkpoints, room transitions, cutscenes, plus scene-specific events (rolling balls, tentacle room, flying horse, giddy goons, and more)
+## Playback and verification
 
-## What You Get
+The converter scales video to 256×160 at 24000/1001 fps. Each frame can use eight palettes and 512 unique 8×8 patterns. Palette fitting and tile reduction use the source colors, including the palette and flip flags of each displayed tile. Dithering is off by default. The ROM streams sequential frames and presents a new buffer after the palette transfer.
 
-- **All 29 scenes fully playable** across 3 game modes with randomized scene order per playthrough
-- **28/28 automated scene tests passing** — every gameplay scene verified beatable with correct inputs
-- **Tested and working on real NTSC SNES hardware** with SD2SNES / FXPAK Pro
-- **Complete boot-to-gameplay loop** — Boot, MSU-1 init, losers screen, logo intro, title screen, gameplay
-
-## Building
-
-The project builds under Linux/WSL using `make` and a Python 3 toolchain. The assembler (WLA-DX 9.3) comes pre-built in the repo.
-
-```bash
-# Standard build (assembles the ROM in ~2-3 minutes)
-make clean && make
-```
-
-The MSU-1 video data pipeline is a separate step that extracts video frames from the laserdisc .m2v source and packages them for the SNES.
-
-For full build instructions, prerequisites, video pipeline details, and troubleshooting, see **[`BUILD.md`](BUILD.md)**.
-
-## How It Works
-
-The game is written in 65816 assembly with an abstraction layer inspired by object-oriented programming. Almost everything — textlayers, sound, scores, sprites, keypress events — is an object that gets created, updated each frame, and destroyed when no longer needed. Resources like VRAM, palettes, and DMA channels are allocated dynamically.
-
-The game flow is driven by **scripts** — cooperative routines that control what happens on screen. Each of the 29 scenes is made up of **chapters** (short video segments with timed events). When the player presses the right direction at the right moment, the game transitions to the next chapter. Miss, and Dirk meets a gruesome end.
-
-```
-Boot → MSU-1 init → losers screen → logo intro → title screen
-  → level select → first chapter → [player input] → next chapter → ... → scene complete → next scene
-```
-
-Chapter events are generated from XML data files in `data/events/` — over 516 of them, covering every move in the original arcade game.
-
-### Source Layout
-- `src/` — all 65816 assembly source (core engine, objects, scripts)
-- `data/events/` — 516 XML chapter definitions with timing and event data
-- `data/chapters/` — generated assembly from the XML files
-- `tools/` — Python utilities for video pipeline, graphics conversion, and XML parsing
-- `schwag/` — print-ready packaging materials (manual, stickers, cards, etc.)
-
-## Documentation
-
-- **[`BUILD.md`](BUILD.md)** — Build instructions, troubleshooting, and ROM bank reference
-- **[`QUICKREF.md`](QUICKREF.md)** — Quick reference card for common commands
-- [`src/README.md`](src/README.md) — Script flow and engine architecture
-- [`tools/README.md`](tools/README.md) — Asset pipeline tools and MSU-1 video generation
-- [`data/events/README.md`](data/events/README.md) — Chapter XML reference
-- [`data/sounds/README.md`](data/sounds/README.md) — Sound system and asset documentation
-- [`data/backgrounds/README.md`](data/backgrounds/README.md) — Background asset status
-- [`data/chapter_event_inventory.md`](data/chapter_event_inventory.md) — Event coverage tracking (516 chapters)
-
-## Hardware Targets
-
-- NTSC Super Nintendo with SD2SNES / FXPAK Pro (MSU-1 required for video playback)
-- Also runs in Mesen 2, SNES9x, and bsnes for development and testing
+The test suite covers all eight scenes with synthetic video and audio. It checks each displayed prompt, alternative moves, deaths, credits, continues, pause and the ending in Snes9x. See [the remaining hardware checks](NEXT_STEPS.md) for what still needs a real disc capture and cartridge.
 
 ## Credits
 
-- **Engine:** [Super Road Blaster](https://github.com/snesdev0815/SNES-SuperRoadBlaster) by snesdev0815 — the 65816 OOP framework, MSU-1 video playback, SPC700 audio engine, and core infrastructure that makes this project possible
-- **Game Data:** Dragon's Lair chapter timing and event data derived from [DirkSimple](https://github.com/icculus/DirkSimple) by icculus
-
-## License
-
-This project includes no commercial Dragon's Lair assets. All extracted assets must be supplied by the user. This repository contains engine code and converter tools only.
+The 65816 and SPC700 engine descends from Super Road Blaster by d4s. The timing source in [data/game.lua](data/game.lua) derives from [DirkSimple](https://github.com/icculus/DirkSimple). The tile palette optimizer is based on [tiledpalettequant](https://github.com/rilden/tiledpalettequant). See [LICENSE](LICENSE) and the notices in the source tree. The laserdisc video and audio are excluded.

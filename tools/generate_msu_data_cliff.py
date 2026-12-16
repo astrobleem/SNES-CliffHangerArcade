@@ -1,389 +1,353 @@
 #!/usr/bin/env python3
-"""
-generate_msu_data_cliff.py - Generate MSU-1 .msu video data for Cliff Hanger Arcade
+"""Build Cliff Hanger Arcade MSU-1 video and optional PCM tracks.
 
-Cliff Hanger uses a single .m2v video file and .ogg audio file (unlike Dragon's
-Lair which has 204 segments). The video/audio filenames are read from cliff/cliff.txt.
-
-Pipeline:
-1. Parse cliff/cliff.txt to discover video/audio filenames
-2. Parse chapter XMLs for frame ranges (laserdisc frame numbers)
-3. Extract video frames per chapter (ffmpeg, CPU decode)
-   - 29.97fps source -> fps=24000/1001 rate conversion
-   - yadif deinterlace -> trim by time -> scale 256x192 -> full-color 24-bit PNG
-4. Convert frames to SNES tiles/tilemap/palette (per-tile Floyd-Steinberg dithering)
-   - K-means clusters 8x8 tiles into 8 groups by mean color
-   - Builds 15-color sub-palette per cluster (120 unique colors vs old 15)
-   - Floyd-Steinberg error diffusion across tile boundaries for smooth gradients
-   - reduce_tiles() merges down to 384 (VRAM limit at 4BPP)
-5. Package into .msu file (msu1blockwriter.py)
-6. Extract audio per chapter from cliff.ogg -> MSU-1 PCM format
-
-Usage (from project root, in WSL or Windows):
-  python3 tools/generate_msu_data_cliff.py [--workers N] [--chapter NAME] [--skip-extract] [--skip-convert] [--skip-package]
-
-Source files (place in cliff/ directory):
-  cliff/cliff.m2v   - Single MPEG-2 video file
-  cliff/cliff.ogg   - Single Ogg Vorbis audio file
-  cliff/cliff.txt   - Frame index (maps laserdisc frame number to .m2v filename)
+Times are absolute, end-exclusive laserdisc frame intervals at 30000/1001 Hz.
+Decode each source once and split on those boundaries. The 24000/1001 Hz
+video is stored as 256x160, 4bpp frames of up to 512 unique tile patterns.
 """
 
 import os
 import sys
 
-# CRITICAL: Set BLAS to single-threaded BEFORE importing numpy.
-# reduce_tiles() uses numpy matrix multiplication (pixels @ pixels.T) which calls
-# multi-threaded BLAS internally. When multiple Python threads in ThreadPoolExecutor
-# call BLAS concurrently, the shared BLAS thread pool corrupts results.
+# Each worker scores many small matrices. Keep BLAS single-threaded to avoid
+# oversubscription and the corrupted tilemaps seen with concurrent BLAS pools.
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 os.environ['MKL_NUM_THREADS'] = '1'
 os.environ['OMP_NUM_THREADS'] = '1'
 
-import xml.dom.minidom
+import tempfile
+import xml.etree.ElementTree as ET
 import subprocess
 import concurrent.futures
 import time
 import glob
+import hashlib
+import io
 import argparse
 import shutil
 import struct
+import json
+from pathlib import Path
 import numpy as np
 from PIL import Image
+from lua_scene_exporter_cliff import SCENE_PREFIXES
+from tiledpalettequant import (RGB_WEIGHTS, color_distances, fit_tile_palettes,
+                               map_tiles, palette_colors)
 
 # ---------- Configuration ----------
-from paths import PROJECT_ROOT, BUILD_DIR, TOOLS_DIR, DISTRIBUTION, CLIFF_DIR, CLIFF_FRAMEFILE, FFMPEG
+from paths import (PROJECT_ROOT, BUILD_DIR, TOOLS_DIR, DISTRIBUTION,
+                   CLIFF_FRAMEFILE, FFMPEG, wsl_to_windows)
 
 PROJECT_DIR = str(PROJECT_ROOT)
 EVENTS_DIR = os.path.join(PROJECT_DIR, 'data', 'events')
 CHAPTERS_DIR = os.path.join(PROJECT_DIR, 'data', 'chapters')
-FRAMES_DIR = os.path.join(PROJECT_DIR, 'data', 'videos', 'frames')
-SUPERFAMICONV = os.path.join(str(TOOLS_DIR), 'superfamiconv', 'superfamiconv.exe')
 MSU_WRITER = os.path.join(str(TOOLS_DIR), 'msu1blockwriter.py')
 
 
-def parse_cliff_framefile(framefile_path=None):
-    """Parse cliff.txt to discover the video and audio filenames.
-
-    cliff.txt format:
-      Line 1: relative directory (usually '.')
-      Subsequent non-blank lines: <frame_number> <filename.m2v>
-
-    Returns (video_path, audio_path) as absolute paths in the cliff/ directory.
-    The audio filename is derived by replacing .m2v with .ogg.
-    """
-    if framefile_path is None:
-        framefile_path = str(CLIFF_FRAMEFILE)
-
-    cliff_dir = os.path.dirname(os.path.abspath(framefile_path))
-
-    with open(framefile_path, 'r') as f:
-        lines = f.readlines()
-
-    # First line is relative directory (usually '.')
-    relative_dir = lines[0].strip() if lines else '.'
-    content_dir = os.path.normpath(os.path.join(cliff_dir, relative_dir))
-
-    # Find the first entry line: <frame_number> <filename>
-    m2v_filename = None
-    for line in lines[1:]:
-        line = line.strip()
-        if not line:
-            continue
-        parts = line.split(None, 1)
-        if len(parts) == 2:
-            m2v_filename = parts[1].strip()
-            break
-
-    if not m2v_filename:
-        raise FileNotFoundError(
-            f"No video filename found in {framefile_path}. "
-            f"Expected format: '<frame_number> <filename.m2v>'"
-        )
-
-    video_path = os.path.join(content_dir, m2v_filename)
-    # Derive audio filename by replacing .m2v extension with .ogg
-    base = os.path.splitext(m2v_filename)[0]
-    audio_path = os.path.join(content_dir, base + '.ogg')
-
-    return video_path, audio_path
-
-
-# Discover video/audio paths from cliff.txt (deferred to main() for error handling)
-DEFAULT_CLIFF_DIR = str(CLIFF_DIR)
-
-# Cliff Hanger video parameters
-SOURCE_FPS = 29.97       # Source video fps (NTSC laserdisc)
-FPS = 24                 # MSU-1 playback fps (integer, passed to msu1blockwriter)
+DEFAULT_FRAMEFILE = str(CLIFF_FRAMEFILE)
+FPS = 24  # MSU-1 playback fps (msu1blockwriter uses integer)
+SOURCE_FPS = 30000 / 1001  # NTSC laserdisc
 BPP = 4
-PALETTES = 8             # 8 sub-palettes per frame (120 unique colors)
-MAX_COLORS = PALETTES * (2 ** BPP)  # 8 * 16 = 128 colors
-MAX_TILES = 384          # VRAM tile buffer: $3000 bytes = 384 tiles at 4BPP
+PALETTES = 8
+MAX_COLORS = PALETTES * (2 ** BPP)  # 8 * 16 = 128 (8 sub-palettes for color fidelity)
+MAX_TILES = 512  # VRAM tile buffer: 512 tiles at 4BPP (32 bytes/tile) = $4000 bytes
 FRAME_WIDTH = 256
-FRAME_HEIGHT = 192
-TILEMAP_WIDTH = 32       # tiles per row (256 / 8)
-TILEMAP_HEIGHT = 24      # tiles per column (192 / 8)
-TILEMAP_TARGET_SIZE = TILEMAP_WIDTH * TILEMAP_HEIGHT * 2  # 1536 bytes
+FRAME_HEIGHT = 160
+TILEMAP_TARGET_SIZE = 1280  # 32x20 tiles * 2 bytes per entry
+
+# Dithering method constants
+DITHER_NONE = 'none'
+DITHER_FLOYD_STEINBERG = 'floyd-steinberg'
+DITHER_ORDERED = 'ordered'
+DEFAULT_DITHER = DITHER_NONE
+
+# 4x4 Bayer threshold matrix normalized to BGR555 quantization step (~+-4.1 in RGB-255 space)
+_BAYER_4x4 = np.array([
+    [ 0,  8,  2, 10],
+    [12,  4, 14,  6],
+    [ 3, 11,  1,  9],
+    [15,  7, 13,  5],
+], dtype=np.float32)
+_BAYER_4x4_SCALED = ((_BAYER_4x4 + 0.5) / 16.0 - 0.5) * (255.0 / 31.0)
+
+# Scale mode constants for frame extraction
+SCALE_STRETCH = 'stretch'
+SCALE_FIT = 'fit'
+SCALE_CROP = 'crop'
+
 AUDIO_SAMPLE_RATE = 44100
 AUDIO_CHANNELS = 2
 MSU1_AUDIO_HEADER = b"MSU1" + struct.pack('<I', 0)  # "MSU1" + loop point (0 = no loop)
 
-# Output paths
 ROM_NAME = 'CliffHangerArcade'
 MSU_TITLE = "CLIFF HANGER ARCADE"
 OUTPUT_MSU = os.path.join(str(BUILD_DIR), f'{ROM_NAME}.msu')
 FINAL_MSU_PATH = os.path.join(str(DISTRIBUTION), f'{ROM_NAME}.msu')
 
 
-# ---------- Path conversion ----------
-_is_wsl = None
-def is_wsl():
-    global _is_wsl
-    if _is_wsl is None:
+def _build_scale_filter(width, height, scale_mode, aspect_ratio=None):
+    """Build ffmpeg video filter chain for scaling to the target resolution.
+
+    Returns a list of ffmpeg filter strings (to be comma-joined into a -vf chain).
+
+    Scale modes:
+      stretch: scale=W:H (forces exact dimensions, may distort)
+      fit:     scale to fit inside WxH, pad with black bars
+      crop:    scale to cover WxH, center-crop overflow
+    """
+    filters = []
+
+    # Aspect ratio override (pre-scale) — only meaningful for fit/crop
+    if aspect_ratio and scale_mode != SCALE_STRETCH:
+        ar = aspect_ratio.replace('/', ':')
+        ar_w, ar_h = ar.split(':')
+        filters.append(f'scale=trunc(ih*{ar_w}/{ar_h}/2)*2:ih')
+        filters.append('setsar=1')
+
+    if scale_mode == SCALE_FIT:
+        filters.append(f'scale={width}:{height}:force_original_aspect_ratio=decrease')
+        filters.append(f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black')
+    elif scale_mode == SCALE_CROP:
+        filters.append(f'scale={width}:{height}:force_original_aspect_ratio=increase')
+        filters.append(f'crop={width}:{height}')
+    else:
+        # stretch (default)
+        filters.append(f'scale={width}:{height}')
+
+    return filters
+
+
+def read_framefile(framefile_path=None):
+    """Resolve the single Daphne segment and the LD number of its first frame."""
+    path = Path(framefile_path or CLIFF_FRAMEFILE).resolve()
+    lines = [line.strip() for line in path.read_text(encoding='utf-8-sig').splitlines()
+             if line.strip() and not line.lstrip().startswith('#')]
+    if len(lines) != 2 or len(lines[1].split(None, 1)) != 2:
+        raise ValueError(f'{path}: expected a directory then one "<frame> <file.m2v>" entry')
+    first, filename = lines[1].split(None, 1)
+    video = (path.parent / lines[0].replace('\\', '/') / filename.replace('\\', '/')).resolve()
+    return str(video), str(video.with_suffix('.ogg')), int(first)
+
+
+def parse_cliff_framefile(framefile_path=None):
+    """Original two-path API for callers that don't need timing."""
+    return read_framefile(framefile_path)[:2]
+
+
+def resolve_sources(args):
+    video = audio = None
+    first = 0
+    if args.framefile or (not args.video and CLIFF_FRAMEFILE.is_file()):
+        video, audio, first = read_framefile(args.framefile)
+    if args.video:
+        video = args.video
+        audio = str(Path(video).with_suffix('.ogg'))
+    if args.audio:
+        audio = args.audio
+    if not args.skip_extract and (not video or not Path(video).is_file()):
+        raise ValueError(f'Video not found. Supply --video or a valid --framefile ({video or CLIFF_FRAMEFILE})')
+    if not args.skip_audio and (not audio or not Path(audio).is_file()):
+        if args.audio:
+            raise ValueError(f'Audio not found: {audio}')
+        print('No matching .ogg file. Continuing without audio extraction.')
+        audio = None
+    return video, audio, first - args.frame_offset
+
+
+def chapter_ranges(chapters, origin, allow_manual=False):
+    """Yield the absolute [start, end) intervals, excluding script-only nodes."""
+    for name, cdir, xml in chapters:
+        root = ET.parse(xml).getroot()
+        start = root.find('timeline/timestart')
+        end = root.find('timeline/timeend')
+        if allow_manual and start is None and end is None:
+            # Hand-supplied cached frames need no extraction timeline.
+            yield Path(cdir), None, None
+            continue
+        if start is None or end is None:
+            raise ValueError(f'{name}: missing chapter timeline')
+        if 'frame' not in start.attrib and 'frame' not in end.attrib and start.attrib == end.attrib:
+            continue
+        if 'frame' not in start.attrib or 'frame' not in end.attrib:
+            raise ValueError(f'{name}: missing laserdisc frame attributes')
+        first, last = int(start.attrib['frame']), int(end.attrib['frame'])
+        if first > last or (first != last and first < origin):
+            raise ValueError(f'{name}: invalid LD range {first}..{last} for source origin {origin}')
+        if first * 4 // 5 < last * 4 // 5:
+            yield Path(cdir), first, last
+
+
+def _source_id(path):
+    path = Path(path).resolve()
+    stat = path.stat()
+    return [str(path), stat.st_mtime_ns, stat.st_size]
+
+
+def _read_manifest(stamp):
+    try:
+        data = json.loads(stamp.read_text())
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_manifest(stamp, data):
+    temporary = stamp.with_suffix('.tmp')
+    temporary.write_text(json.dumps(data))
+    temporary.replace(stamp)
+
+
+def _png_signature(pngs):
+    signature = []
+    for p in pngs:
+        stat = p.stat()
+        signature.append([p.name, stat.st_mtime_ns, stat.st_size])
+    return signature
+
+
+def _ffmpeg_input(source):
+    windows = os.name == 'posix' and FFMPEG.lower().endswith('.exe')
+    path = wsl_to_windows(Path(source).resolve()) if windows else str(source)
+    return [FFMPEG, '-nostdin', '-loglevel', 'error', '-i', path]
+
+
+def extract_video(ranges, video, origin, args):
+    """Decode once, sharing frames between overlapping branches and death scenes."""
+    filters = ['yadif=deint=interlaced', 'setpts=PTS-STARTPTS', 'fps=24000/1001']
+    scale = _build_scale_filter(FRAME_WIDTH, FRAME_HEIGHT, args.scale_mode, args.aspect_ratio)
+    source = _source_id(video)
+    pending = []
+    count = 0
+    total = 0
+    for cdir, first, last in ranges:
+        # Round each absolute boundary exactly as the event compiler does.
+        begin = (first * 4 // 5) - (origin * 4 // 5)
+        end = (last * 4 // 5) - (origin * 4 // 5)
+        stamp = cdir / '.msu-source.json'
+        metadata = {'source': source, 'filters': filters + scale, 'range': [begin, end],
+                    'vsync': 0,
+                    'ld': [first, last], 'origin': origin}
+        pngs = sorted(cdir.glob('*.gfx_video.png'))
+        total += end - begin
+        if (not args.clean and len(pngs) == end - begin and
+                _read_manifest(stamp) == dict(metadata, frames=_png_signature(pngs))):
+            count += 1
+            print(f'[{count:3d}/{len(ranges)}] {cdir.name}: {len(pngs)} frames (cached)')
+            continue
+        pending.append((begin, end, cdir, metadata))
+
+    if not pending:
+        return total
+    pending.sort(reverse=True)
+    start, stop = pending[-1][0], max(item[1] for item in pending)
+    # Raw MPEG-2 has no reliable timestamp index. Decode sequentially and trim
+    # before scaling, even if only a late chapter needs re-extraction.
+    filters += [f'trim=start_frame={start}:end_frame={stop}', 'setpts=PTS-STARTPTS']
+    # The fps filter already established our playback cadence. Do not let a
+    # second rate conversion at the muxer insert duplicates on long sources.
+    cmd = _ffmpeg_input(video) + ['-an', '-vf', ','.join(filters + scale),
+                                  '-vsync', '0', '-frames:v', str(stop - start),
+                                  '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1']
+    active = []
+    frame_size = FRAME_WIDTH * FRAME_HEIGHT * 3
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as process:
         try:
-            with open('/proc/version', 'r') as f:
-                _is_wsl = 'microsoft' in f.read().lower()
-        except FileNotFoundError:
-            _is_wsl = False
-    return _is_wsl
+            for index in range(start, stop):
+                raw = process.stdout.read(frame_size)
+                if len(raw) != frame_size:
+                    raise ValueError(f'Video ended at frame {index}, expected {stop}. Check the framefile and source.')
+                while pending and pending[-1][0] == index:
+                    task = pending.pop()
+                    cdir = task[2]
+                    # An interrupted extraction must never be packaged as a
+                    # successful conversion, even when using --skip-extract.
+                    _write_manifest(cdir / '.msu-source.json', {'incomplete': True})
+                    (cdir / '.msu-encoder.json').unlink(missing_ok=True)
+                    for old in cdir.glob('*.gfx_video.png'):
+                        old.unlink()
+                    active.append(task)
+                if not active:
+                    continue
+                frame = Image.frombytes('RGB', (FRAME_WIDTH, FRAME_HEIGHT), raw)
+                for begin, end, cdir, metadata in active:
+                    target = cdir / f'video_{index - begin + 1:06d}.gfx_video.png'
+                    frame.save(target, compress_level=1)
+                    if index + 1 == end:
+                        frames = _png_signature(sorted(cdir.glob('*.gfx_video.png')))
+                        _write_manifest(cdir / '.msu-source.json', dict(metadata, frames=frames))
+                        count += 1
+                        print(f'[{count:3d}/{len(ranges)}] {cdir.name}: {len(frames)} frames')
+                active = [task for task in active if task[1] > index + 1]
+        finally:
+            process.stdout.close()
+        if process.wait():
+            raise ValueError(f'FFmpeg failed to decode {video}')
+    return total
 
 
-def to_win_path(path):
-    """Convert WSL path to Windows path for Windows executables."""
-    if not is_wsl():
-        return path
-    path = os.path.abspath(path)
-    if path.startswith('/mnt/'):
-        parts = path[5:]
-        drive = parts[0].upper()
-        rest = parts[1:]
-        return drive + ':' + rest.replace('/', '\\')
-    return path
+def extract_audio(ranges, audio, origin, args):
+    """Slice one decoded stereo stream at exact sample boundaries."""
+    source = _source_id(audio)
+    pending = []
+    count = 0
+    for cdir, first, last in ranges:
+        begin = (first - origin) * AUDIO_SAMPLE_RATE * 1001 // 30000
+        end = (last - origin) * AUDIO_SAMPLE_RATE * 1001 // 30000
+        metadata = {'source': source, 'samples': [begin, end]}
+        pcm = cdir / 'sfx_video.pcm'
+        stamp = cdir / '.msu-audio.json'
+        if (not args.clean and pcm.is_file() and
+                pcm.stat().st_size == 8 + 4 * (end - begin) and
+                _read_manifest(stamp) == metadata):
+            count += 1
+            print(f'[{count:3d}/{len(ranges)}] {cdir.name}: audio (cached)')
+            continue
+        pending.append((pcm, stamp, metadata))
+
+    if pending:
+        cmd = _ffmpeg_input(audio) + ['-vn', '-ar', str(AUDIO_SAMPLE_RATE), '-ac',
+                                      str(AUDIO_CHANNELS), '-f', 's16le', 'pipe:1']
+        with tempfile.TemporaryFile() as stream:
+            subprocess.run(cmd, stdout=stream, check=True)
+            for pcm, stamp, metadata in pending:
+                begin, end = metadata['samples']
+                stream.seek(begin * 4)
+                size = (end - begin) * 4
+                data = stream.read(size)
+                # Very short Vorbis encoder padding differences at the end of
+                # the last chapter should not cut a track short.
+                if len(data) + 4 * 1024 < size:
+                    raise ValueError(f'{pcm.parent.name}: audio ends before the chapter does')
+                temporary = pcm.parent / '.msu-audio.tmp'
+                temporary.write_bytes(MSU1_AUDIO_HEADER + data.ljust(size, b'\0'))
+                temporary.replace(pcm)
+                _write_manifest(stamp, metadata)
+                count += 1
+                print(f'[{count:3d}/{len(ranges)}] {pcm.parent.name}: audio extracted')
+    return count
 
 
-# ---------- XML Parsing ----------
-def parse_time(element):
-    """Parse a timestart/timeend element into milliseconds.
-
-    Cliff Hanger XMLs use 'second' as the attribute name (not 'sec').
-    """
-    return (int(element.getAttribute('min')) * 60 * 1000 +
-            int(element.getAttribute('second')) * 1000 +
-            int(element.getAttribute('ms')))
-
-
-def parse_chapter_xml(xml_path):
-    """Parse a chapter XML and return timing info with laserdisc frame numbers.
-
-    Returns dict with: name, timestart_ms, timeend_ms, duration_ms,
-                        start_frame, end_frame
-    """
-    with open(xml_path, 'rb') as f:
-        dom = xml.dom.minidom.parseString(f.read())
-    chapter = dom.getElementsByTagName('chapter')[0]
-    # Get the chapter's own timeline (not nested event timelines)
-    timeline = [t for t in chapter.getElementsByTagName('timeline')
-                if t.parentNode == chapter][0]
-    timestart_el = timeline.getElementsByTagName('timestart')[0]
-    timeend_el = timeline.getElementsByTagName('timeend')[0]
-    timestart = parse_time(timestart_el)
-    timeend = parse_time(timeend_el)
-
-    # Read laserdisc frame attributes (Cliff Hanger stores absolute frame numbers)
-    start_frame = None
-    end_frame = None
-    if timestart_el.hasAttribute('frame'):
-        start_frame = int(timestart_el.getAttribute('frame'))
-    if timeend_el.hasAttribute('frame'):
-        end_frame = int(timeend_el.getAttribute('frame'))
-
-    return {
-        'name': chapter.getAttribute('name'),
-        'timestart_ms': timestart,
-        'timeend_ms': timeend,
-        'duration_ms': max(0, timeend - timestart),
-        'start_frame': start_frame,
-        'end_frame': end_frame,
-    }
-
-
-# ---------- ffmpeg helpers ----------
-def get_ffmpeg():
-    """Return (exe_path, needs_win_paths).
-
-    Uses the FFMPEG path from paths.py (configurable via project.conf or
-    FFMPEG env var). If the resolved path is a Windows executable accessed
-    from WSL, needs_win_paths is True.
-    """
-    ffmpeg_path = FFMPEG
-    needs_win = is_wsl() and (ffmpeg_path.endswith('.exe') or '\\' in ffmpeg_path)
-    return ffmpeg_path, needs_win
-
-
-def format_time(ms):
-    """Format milliseconds as HH:MM:SS.mmm for ffmpeg -t flag."""
-    return "%02d:%02d:%02d.%03d" % (0, ms // 60000, (ms % 60000) // 1000, ms % 1000)
-
-
-# ---------- Frame Extraction ----------
-def extract_chapter_frames(chapter_info, chapter_dir, video_path):
-    """Extract video frames from cliff.m2v for a single chapter.
-
-    Seeks to the chapter's start frame position (converted to time offset)
-    and extracts frames for the chapter's duration. Uses CPU-only decode
-    with yadif deinterlace and fps conversion.
-
-    Returns frame count on success, 0 if skipped, or -1 on error.
-    """
-    if chapter_info['duration_ms'] <= 0:
-        return 0
-
-    start_frame = chapter_info.get('start_frame')
-    end_frame = chapter_info.get('end_frame')
-    if start_frame is None or end_frame is None:
-        return 0  # No frame info, skip
-
-    if end_frame <= start_frame:
-        return 0
-
-    # Convert laserdisc frame numbers to time offsets
-    # Source is 29.97fps (NTSC)
-    offset_seconds = start_frame / SOURCE_FPS
-    duration_s = (end_frame - start_frame) / SOURCE_FPS
-
-    ffmpeg_path, needs_win_paths = get_ffmpeg()
-
-    if needs_win_paths:
-        out_pattern = to_win_path(os.path.join(chapter_dir, "video_%06d.gfx_video.png"))
-        vid_path = to_win_path(video_path)
-    else:
-        out_pattern = os.path.join(chapter_dir, "video_%06d.gfx_video.png")
-        vid_path = video_path
-
-    # Filter chain:
-    # 1. yadif: deinterlace 29.97i -> progressive
-    # 2. fps=24000/1001: rate conversion to ~23.976fps MSU-1 playback rate
-    # 3. trim: select the frame range by time offset
-    # 4. setpts: reset timestamps after trim
-    # 5. scale: resize to SNES resolution (256x192)
-    # Output: full-color 24-bit RGB PNGs (dithering done in Python pipeline)
-    filter_str = (
-        f'yadif,fps=24000/1001,'
-        f'trim=start={offset_seconds:.6f}:duration={duration_s:.6f},'
-        f'setpts=PTS-STARTPTS,'
-        f'scale={FRAME_WIDTH}:{FRAME_HEIGHT}'
-    )
-
-    cmd = [
-        ffmpeg_path, '-y',
-        '-i', vid_path,
-        '-vf', filter_str,
-        '-f', 'image2',
-        out_pattern
-    ]
-
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-        if result.returncode != 0:
-            print(f"    ffmpeg error: {result.stderr[-300:] if result.stderr else 'unknown'}")
-            return -1
-    except subprocess.TimeoutExpired:
-        return -1
-
-    frame_count = len(glob.glob(os.path.join(chapter_dir, "video_*.gfx_video.png")))
-
-    # Copy frames to the per-chapter visual debugging directory
-    frames_debug_dir = os.path.join(FRAMES_DIR, chapter_info['name'])
-    if frame_count > 0:
-        os.makedirs(frames_debug_dir, exist_ok=True)
-        for png in glob.glob(os.path.join(chapter_dir, "video_*.gfx_video.png")):
-            shutil.copy2(png, os.path.join(frames_debug_dir, os.path.basename(png)))
-
-    return frame_count
-
-
-# ---------- Audio Extraction ----------
-def extract_chapter_audio(chapter_info, chapter_dir, audio_path):
-    """Extract audio from cliff.ogg for a single chapter.
-
-    Seeks to the chapter's start time and extracts the chapter's duration,
-    converting to MSU-1 PCM format (44100 Hz stereo 16-bit LE with MSU1 header).
-
-    Returns True on success, False on error/skip.
-    """
-    if chapter_info['duration_ms'] <= 0:
-        return False
-
-    start_frame = chapter_info.get('start_frame')
-    end_frame = chapter_info.get('end_frame')
-    if start_frame is None or end_frame is None:
-        return False
-
-    if end_frame <= start_frame:
-        return False
-
-    # Convert frame numbers to time
-    offset_seconds = start_frame / SOURCE_FPS
-    duration_ms = chapter_info['duration_ms']
-    dur = format_time(duration_ms)
-
-    ffmpeg_path, needs_win_paths = get_ffmpeg()
-
-    if needs_win_paths:
-        aud_path = to_win_path(audio_path)
-    else:
-        aud_path = audio_path
-
-    raw_audio_path = os.path.join(chapter_dir, "sfx_video.raw")
-    pcm_output_path = os.path.join(chapter_dir, "sfx_video.pcm")
-
-    if needs_win_paths:
-        raw_out = to_win_path(raw_audio_path)
-    else:
-        raw_out = raw_audio_path
-
-    # Use double-seeking for .ogg files (coarse seek + precise seek)
-    pre_seek_s = max(0, offset_seconds - 5)
-    precise_offset_s = offset_seconds - pre_seek_s
-
-    cmd = [
-        ffmpeg_path, '-y',
-        '-ss', f'{pre_seek_s:.3f}',
-        '-i', aud_path,
-        '-ss', f'{precise_offset_s:.3f}',
-        '-t', dur,
-        '-vn',
-        '-ar', str(AUDIO_SAMPLE_RATE),
-        '-ac', str(AUDIO_CHANNELS),
-        '-f', 's16le',
-        '-acodec', 'pcm_s16le',
-        raw_out
-    ]
-
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        if result.returncode != 0:
-            return False
-    except subprocess.TimeoutExpired:
-        return False
-
-    try:
-        with open(raw_audio_path, 'rb') as f:
-            raw_pcm = f.read()
-        with open(pcm_output_path, 'wb') as f:
-            f.write(MSU1_AUDIO_HEADER)
-            f.write(raw_pcm)
-        os.remove(raw_audio_path)
-        return True
-    except IOError:
-        return False
+def copy_tracks(chapters):
+    """Retain the original standalone audio build, even with --skip-package."""
+    count = 0
+    for name, cdir, _ in chapters:
+        pcm = Path(cdir) / 'sfx_video.pcm'
+        if not pcm.is_file():
+            continue
+        ids = list(Path(cdir).glob('chapter.id*'))
+        if len(ids) != 1:
+            raise ValueError(f'{name} must have exactly one chapter.id file')
+        chapter_id = int(ids[0].name[len('chapter.id'):].lstrip('.'))
+        for out in (BUILD_DIR, DISTRIBUTION):
+            out.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(pcm, out / f'{ROM_NAME}-{chapter_id}.pcm')
+        count += 1
+    return count
 
 
 # ---------- Tile Conversion ----------
 def pad_tilemap(tilemap_file):
-    """Pad tilemap to target size for SNES compatibility.
-
-    256x192 = 32x24 tiles = 1536 bytes. Pad with zeros if shorter.
-    """
+    """Pad tilemap to 32x20 (1280 bytes) for SNES compatibility."""
     with open(tilemap_file, 'rb') as f:
         data = f.read()
     if len(data) < TILEMAP_TARGET_SIZE:
@@ -391,9 +355,8 @@ def pad_tilemap(tilemap_file):
             f.write(data)
             f.write(b'\x00' * (TILEMAP_TARGET_SIZE - len(data)))
 
-
 def read_snes_palette(palette_file):
-    """Read SNES BGR555 palette file and return (N, 3) float32 RGB array.
+    """Read a SNES BGR555 palette file as an (N, 3) float32 RGB array.
 
     SNES color format: 0BBBBBGG GGGRRRRR (little-endian 16-bit)
     Returns RGB values scaled to 0.0-255.0 for distance computation.
@@ -447,8 +410,14 @@ def simple_kmeans(data, k, max_iter=20):
 
     for c in range(1, k):
         dists = np.min(np.sum((data[:, None, :] - centers[None, :c, :]) ** 2, axis=2), axis=1)
-        probs = dists / (dists.sum() + 1e-10)
-        idx = rng.choice(N, p=probs)
+        total = dists.sum()
+        if total == 0:
+            # All points identical — pick random
+            idx = rng.randint(N)
+        else:
+            probs = dists / total
+            probs /= probs.sum()  # renormalize for float rounding
+            idx = rng.choice(N, p=probs)
         centers[c] = data[idx]
 
     for _ in range(max_iter):
@@ -470,257 +439,143 @@ def simple_kmeans(data, k, max_iter=20):
     return labels, centers
 
 
+def _load_rgb(png_path, grayscale):
+    with Image.open(png_path) as image:
+        if grayscale:
+            image = image.convert('L')
+        return np.array(image.convert('RGB'), dtype=np.float32)
+
+
+def _rgb_tiles(rgb):
+    """Keep fractional precision until palette entries are written to CGRAM."""
+    h, w = rgb.shape[:2]
+    if h % 8 or w % 8:
+        raise ValueError(f'Frame size {w}x{h} is not aligned to 8x8 tiles')
+    tiles = rgb.reshape(h // 8, 8, w // 8, 8, 3).transpose(0, 2, 1, 3, 4)
+    return tiles.reshape(-1, 64, 3) * (31.0 / 255.0)
+
+
+def _fit_palettes(tiles, num_palettes, method):
+    labels = None
+    if method == 'kmeans':
+        labels, _ = simple_kmeans(tiles.mean(axis=1), num_palettes)
+    elif method != 'tileaware':
+        raise ValueError(f'Unknown palette method {method}')
+    return fit_tile_palettes(tiles, num_palettes, initial_labels=labels)
+
+
+def compute_shared_palette(png_paths, num_palettes=PALETTES, grayscale=False,
+                           palette_method='kmeans'):
+    """Learn one set of colors from the sampled frames, retaining pixel counts."""
+    tiles = np.concatenate([_rgb_tiles(_load_rgb(path, grayscale)) for path in png_paths])
+    return _fit_palettes(tiles, num_palettes, palette_method)
+
+
+def compute_shared_palette_tileaware(png_paths, num_palettes=PALETTES, grayscale=False):
+    return compute_shared_palette(png_paths, num_palettes, grayscale, 'tileaware')
+
+
+def _floyd_steinberg(rgb, labels, palettes):
+    """Diffuse within palette boundaries. Limit residuals from out-of-gamut colors."""
+    height, width = rgb.shape[:2]
+    pixels = rgb * (31.0 / 255.0)
+    colors = palette_colors(palettes)
+    output = np.empty((height, width), dtype=np.uint8)
+    pal_map = labels.repeat(8, axis=0).repeat(8, axis=1)
+    # Each of the four diffusion destinations has a larger x + 2*y. Pixels on
+    # the same diagonal can therefore be processed together without races.
+    for diagonal in range(width + 2 * (height - 1)):
+        y = np.arange(max(0, (diagonal - width + 2) // 2), min(height, diagonal // 2 + 1))
+        x = diagonal - 2 * y
+        p = pal_map[y, x]
+        candidates = colors[p]
+        delta = pixels[y, x, None, :] - candidates
+        nearest = np.sum(delta * delta * RGB_WEIGHTS, axis=2).argmin(axis=1)
+        output[y, x] = nearest + 1
+        # Otherwise one missing hue can cause a long trail of unrelated dots.
+        error = delta[np.arange(len(x)), nearest].clip(-1.5, 1.5)
+        for dx, dy, weight in ((1, 0, 7), (-1, 1, 3), (0, 1, 5), (1, 1, 1)):
+            xx, yy = x + dx, y + dy
+            valid = (xx >= 0) & (xx < width) & (yy < height)
+            same = pal_map[yy[valid], xx[valid]] == p[valid]
+            destinations = np.flatnonzero(valid)[same]
+            pixels[yy[destinations], xx[destinations]] += error[destinations] * (weight / 16.0)
+    return output
+
+
+def _map_pixels(rgb, tiles, palettes, dither_method):
+    height, width = rgb.shape[:2]
+    # Cluster numbers from another frame have no relation to palette IDs.
+    # Score every palette using the original pixels and its actual opaque colors.
+    indices, labels = map_tiles(tiles, palettes)
+    grid = labels.reshape(height // 8, width // 8)
+    if dither_method == DITHER_FLOYD_STEINBERG:
+        return _floyd_steinberg(rgb, grid, palettes), grid
+    if dither_method == DITHER_ORDERED:
+        # Center the pattern on the original RGB, before 5-bit rounding.
+        pattern = np.tile(_BAYER_4x4_SCALED, (2, 2)).reshape(64, 1)
+        shifted = (tiles + pattern * (31.0 / 255.0)).clip(0, 31)
+        for p, colors in enumerate(palette_colors(palettes)):
+            mask = labels == p
+            distances = color_distances(shifted[mask].reshape(-1, 3), colors)
+            indices[mask] = distances.argmin(axis=1).reshape(-1, 64) + 1
+    elif dither_method != DITHER_NONE:
+        raise ValueError(f'Unknown dither method {dither_method}')
+    blocks = indices.reshape(height // 8, width // 8, 8, 8)
+    return blocks.transpose(0, 2, 1, 3).reshape(height, width), grid
+
+
+def _orientations(blocks):
+    """Yield 8x8 blocks in SNES order (bit 14 horizontal, bit 15 vertical)."""
+    yield blocks
+    yield blocks[:, :, ::-1]
+    yield blocks[:, ::-1]
+    yield blocks[:, ::-1, ::-1]
+
+
 def encode_tiles_4bpp(pixel_indices, tile_palettes, width, height):
-    """Encode pixel index grid to SNES 4BPP tile data + tilemap.
+    """Encode 4bpp tiles, sharing exact and mirrored patterns across palettes."""
+    tiles = pixel_indices.reshape(height // 8, 8, width // 8, 8)
+    tiles = tiles.transpose(0, 2, 1, 3).reshape(-1, 8, 8)
+    tilemap = np.asarray(tile_palettes, dtype='<u2').ravel() << 10
+    lookup = {}
+    unique = []
+    for i, tile in enumerate(tiles):
+        key = tile.tobytes()
+        if key not in lookup:
+            index = len(unique)
+            unique.append(tile)
+            for flip, variant in enumerate(_orientations(tile[None])):
+                lookup.setdefault(variant.tobytes(), index | (flip << 14))
+        tilemap[i] |= lookup[key]
 
-    pixel_indices: (H, W) uint8, values 0-15 (local to each tile's sub-palette)
-    tile_palettes: (tiles_h, tiles_w) uint8, sub-palette number per tile
-    Returns: (tile_data_bytes, tilemap_bytes)
-    """
-    tiles_h = height // 8
-    tiles_w = width // 8
-
-    # Reshape into tiles: (tiles_h, tiles_w, 8, 8)
-    tiles = pixel_indices.reshape(tiles_h, 8, tiles_w, 8)
-    tiles = tiles.transpose(0, 2, 1, 3)
-
-    tile_dict = {}
-    tile_data_list = []
-    tilemap = np.zeros(tiles_h * tiles_w, dtype=np.uint16)
-
-    for tr in range(tiles_h):
-        for tc in range(tiles_w):
-            tile = tiles[tr, tc]  # (8, 8) uint8
-
-            # Encode SNES 4BPP bitplane format
-            encoded = bytearray(32)
-            for row in range(8):
-                bp0 = bp1 = bp2 = bp3 = 0
-                for px in range(8):
-                    idx = int(tile[row, px])
-                    bit = 7 - px
-                    bp0 |= ((idx >> 0) & 1) << bit
-                    bp1 |= ((idx >> 1) & 1) << bit
-                    bp2 |= ((idx >> 2) & 1) << bit
-                    bp3 |= ((idx >> 3) & 1) << bit
-                encoded[2 * row] = bp0
-                encoded[2 * row + 1] = bp1
-                encoded[16 + 2 * row] = bp2
-                encoded[16 + 2 * row + 1] = bp3
-
-            encoded_bytes = bytes(encoded)
-            if encoded_bytes not in tile_dict:
-                tile_dict[encoded_bytes] = len(tile_data_list)
-                tile_data_list.append(encoded_bytes)
-
-            tile_idx = tile_dict[encoded_bytes]
-            pal_num = int(tile_palettes[tr, tc])
-            tilemap[tr * tiles_w + tc] = tile_idx | (pal_num << 10)
-
-    tile_data = b''.join(tile_data_list)
-    tilemap_bytes = tilemap.astype('<u2').tobytes()
-    return tile_data, tilemap_bytes
+    # Two pairs of planes, interleaved per scanline, most significant bit first.
+    planes = np.asarray(unique)[:, :, None, :] >> np.arange(4, dtype=np.uint8)[None, :, None]
+    packed = np.packbits(planes & 1, axis=-1).reshape(-1, 8, 2, 2)
+    return packed.transpose(0, 2, 1, 3).tobytes(), tilemap.astype('<u2').tobytes()
 
 
-def per_tile_palette_optimize(png_path, pal_file, tile_file, map_file):
-    """Convert full-color PNG to SNES tiles with 8 sub-palettes + Floyd-Steinberg dithering.
+def per_tile_palette_optimize(png_path, pal_file, tile_file, map_file,
+                              num_palettes=PALETTES, dither_method=DEFAULT_DITHER,
+                              grayscale=False, shared_palette=None,
+                              palette_method='tileaware'):
+    """Encode full-color PNG pixels, returning the RGB source for tile reduction."""
+    if not 1 <= num_palettes <= PALETTES:
+        raise ValueError(f'Expected 1..{PALETTES} palettes')
+    rgb = _load_rgb(png_path, grayscale)
+    tiles = _rgb_tiles(rgb)
+    palettes = shared_palette
+    if palettes is None:
+        palettes = _fit_palettes(tiles, num_palettes, palette_method)
+    elif np.shape(palettes) != (num_palettes, 16):
+        raise ValueError('Shared palette must contain 16 colors per sub-palette')
 
-    Algorithm:
-    1. Load PNG, quantize pixels to BGR555 color space
-    2. Cluster 8x8 tiles into 8 groups by mean color (K-means)
-    3. Build 15-color sub-palettes per cluster (color 0 reserved = $0000)
-    4. Build BGR555 lookup tables for O(1) nearest-color per sub-palette
-    5. Floyd-Steinberg dithering across entire image (error flows across tile boundaries)
-    6. Encode to SNES 4BPP tiles + tilemap + palette
-    """
-    img = Image.open(png_path).convert('RGB')
-    rgb = np.array(img, dtype=np.float32)  # (H, W, 3)
-    H, W = rgb.shape[:2]
-    tiles_h, tiles_w = H // 8, W // 8
-
-    # Quantize to BGR555 (what SNES can actually display)
-    rgb5 = np.round(rgb * 31.0 / 255.0).clip(0, 31).astype(np.uint8)  # (H, W, 3) 5-bit
-    rgb_q = rgb5.astype(np.float32) * (255.0 / 31.0)  # back to float for processing
-
-    # Per-tile mean colors for clustering
-    tile_blocks = rgb_q.reshape(tiles_h, 8, tiles_w, 8, 3).transpose(0, 2, 1, 3, 4)
-    tile_means = tile_blocks.mean(axis=(2, 3))  # (tiles_h, tiles_w, 3)
-    flat_means = tile_means.reshape(-1, 3)
-
-    labels, _centers = simple_kmeans(flat_means, PALETTES)
-    tile_labels = labels.reshape(tiles_h, tiles_w)
-
-    # Build sub-palettes: collect unique BGR555 values per cluster, reduce to 15
-    sub_palettes = []  # list of 8 lists of 16 BGR555 values
-    sub_palette_rgb = np.zeros((PALETTES, 16, 3), dtype=np.float32)
-
-    for p in range(PALETTES):
-        mask = tile_labels == p
-        positions = np.argwhere(mask)
-
-        bgr555_set = set()
-        for tr, tc in positions:
-            block = rgb5[tr * 8:(tr + 1) * 8, tc * 8:(tc + 1) * 8]  # (8,8,3) uint8
-            for y in range(8):
-                for x in range(8):
-                    r5, g5, b5 = int(block[y, x, 0]), int(block[y, x, 1]), int(block[y, x, 2])
-                    bgr = r5 | (g5 << 5) | (b5 << 10)
-                    bgr555_set.add(bgr)
-
-        bgr555_set.discard(0)  # color 0 is reserved (transparent/black)
-
-        if len(bgr555_set) <= 15:
-            colors = sorted(bgr555_set)
-        else:
-            # K-means reduction to 15 representative colors
-            unique_list = sorted(bgr555_set)
-            unique_rgb = np.array([bgr555_to_rgb_float(c) for c in unique_list], dtype=np.float32)
-            clabels, ccenters = simple_kmeans(unique_rgb, 15)
-            colors = []
-            for c in ccenters:
-                colors.append(rgb_to_bgr555(int(round(c[0])), int(round(c[1])), int(round(c[2]))))
-            # Deduplicate (rounding might produce duplicates)
-            colors = sorted(set(colors))
-            if 0 in colors:
-                colors.remove(0)
-            colors = colors[:15]
-
-        full_palette = [0] + colors
-        while len(full_palette) < 16:
-            full_palette.append(0)
-        sub_palettes.append(full_palette)
-
-        for ci, bgr in enumerate(full_palette):
-            sub_palette_rgb[p, ci] = bgr555_to_rgb_float(bgr)
-
-    # Build BGR555 LUTs for O(1) nearest-color lookup per sub-palette
-    all_bgr = np.arange(32768, dtype=np.uint16)
-    all_r = (all_bgr & 0x1F).astype(np.float32) * (255.0 / 31.0)
-    all_g = ((all_bgr >> 5) & 0x1F).astype(np.float32) * (255.0 / 31.0)
-    all_b = ((all_bgr >> 10) & 0x1F).astype(np.float32) * (255.0 / 31.0)
-    all_rgb_lut = np.stack([all_r, all_g, all_b], axis=1)  # (32768, 3)
-
-    lut_index = np.zeros((PALETTES, 32768), dtype=np.uint8)
-    lut_rgb = np.zeros((PALETTES, 32768, 3), dtype=np.float32)
-
-    for p in range(PALETTES):
-        pal_rgb = sub_palette_rgb[p]  # (16, 3)
-        diffs = all_rgb_lut[:, None, :] - pal_rgb[None, :, :]  # (32768, 16, 3)
-        dists = np.sum(diffs * diffs, axis=2)  # (32768, 16)
-        nearest = np.argmin(dists, axis=1)
-        lut_index[p] = nearest.astype(np.uint8)
-        lut_rgb[p] = pal_rgb[nearest]
-
-    # Floyd-Steinberg dithering (sequential scan, error flows across tile boundaries)
-    # Convert numpy arrays to Python lists for fast element access in the tight loop
-    lut_idx_lists = [lut_index[p].tolist() for p in range(PALETTES)]
-    lut_r_lists = [lut_rgb[p, :, 0].tolist() for p in range(PALETTES)]
-    lut_g_lists = [lut_rgb[p, :, 1].tolist() for p in range(PALETTES)]
-    lut_b_lists = [lut_rgb[p, :, 2].tolist() for p in range(PALETTES)]
-    tile_labels_list = tile_labels.tolist()
-
-    # Error buffer: padded +1 col on each side, +1 row on bottom
-    err_r = [[0.0] * (W + 2) for _ in range(H + 1)]
-    err_g = [[0.0] * (W + 2) for _ in range(H + 1)]
-    err_b = [[0.0] * (W + 2) for _ in range(H + 1)]
-
-    output = np.zeros((H, W), dtype=np.uint8)
-
-    # Pre-extract source image channels as Python lists
-    src_r = rgb_q[:, :, 0].tolist()
-    src_g = rgb_q[:, :, 1].tolist()
-    src_b = rgb_q[:, :, 2].tolist()
-
-    for y in range(H):
-        xp1 = 1  # error buffer x offset (pixel x=0 maps to err index 1)
-        tr = y >> 3  # y // 8
-        er_row = err_r[y]
-        eg_row = err_g[y]
-        eb_row = err_b[y]
-        er_next = err_r[y + 1]
-        eg_next = err_g[y + 1]
-        eb_next = err_b[y + 1]
-        sr_row = src_r[y]
-        sg_row = src_g[y]
-        sb_row = src_b[y]
-
-        for x in range(W):
-            ex = x + xp1  # error buffer index for this pixel
-
-            # Accumulated color = original + diffused error
-            ar = sr_row[x] + er_row[ex]
-            ag = sg_row[x] + eg_row[ex]
-            ab = sb_row[x] + eb_row[ex]
-
-            # Clamp to [0, 255]
-            if ar < 0.0: ar = 0.0
-            elif ar > 255.0: ar = 255.0
-            if ag < 0.0: ag = 0.0
-            elif ag > 255.0: ag = 255.0
-            if ab < 0.0: ab = 0.0
-            elif ab > 255.0: ab = 255.0
-
-            # Quantize accumulated color to BGR555 for LUT lookup
-            r5 = int(ar * 31.0 / 255.0 + 0.5)
-            g5 = int(ag * 31.0 / 255.0 + 0.5)
-            b5 = int(ab * 31.0 / 255.0 + 0.5)
-            if r5 > 31: r5 = 31
-            if g5 > 31: g5 = 31
-            if b5 > 31: b5 = 31
-            bgr = r5 | (g5 << 5) | (b5 << 10)
-
-            # Look up tile's sub-palette
-            p = tile_labels_list[tr][x >> 3]
-
-            # Nearest color via LUT
-            idx = lut_idx_lists[p][bgr]
-            nr = lut_r_lists[p][bgr]
-            ng = lut_g_lists[p][bgr]
-            nb = lut_b_lists[p][bgr]
-
-            output[y, x] = idx
-
-            # Quantization error
-            qr = ar - nr
-            qg = ag - ng
-            qb = ab - nb
-
-            # Distribute error (Floyd-Steinberg: 7/16, 3/16, 5/16, 1/16)
-            # Right (x+1)
-            er_row[ex + 1] += qr * 0.4375
-            eg_row[ex + 1] += qg * 0.4375
-            eb_row[ex + 1] += qb * 0.4375
-            # Bottom-left (x-1, y+1)
-            er_next[ex - 1] += qr * 0.1875
-            eg_next[ex - 1] += qg * 0.1875
-            eb_next[ex - 1] += qb * 0.1875
-            # Bottom (x, y+1)
-            er_next[ex] += qr * 0.3125
-            eg_next[ex] += qg * 0.3125
-            eb_next[ex] += qb * 0.3125
-            # Bottom-right (x+1, y+1)
-            er_next[ex + 1] += qr * 0.0625
-            eg_next[ex + 1] += qg * 0.0625
-            eb_next[ex + 1] += qb * 0.0625
-
-    # Encode to SNES format
-    tile_data, tilemap_data = encode_tiles_4bpp(output, tile_labels.astype(np.uint8), W, H)
-
-    # Write palette: 8 sub-palettes x 16 colors x 2 bytes = 256 bytes
-    pal_bytes = bytearray(PALETTES * 16 * 2)
-    for p in range(PALETTES):
-        for ci in range(16):
-            bgr = sub_palettes[p][ci]
-            offset = (p * 16 + ci) * 2
-            pal_bytes[offset] = bgr & 0xFF
-            pal_bytes[offset + 1] = (bgr >> 8) & 0xFF
-
-    with open(pal_file, 'wb') as f:
-        f.write(pal_bytes)
-    with open(tile_file, 'wb') as f:
-        f.write(tile_data)
-    with open(map_file, 'wb') as f:
-        f.write(tilemap_data)
+    indices, labels = _map_pixels(rgb, tiles, palettes, dither_method)
+    tile_data, tilemap_data = encode_tiles_4bpp(indices, labels, rgb.shape[1], rgb.shape[0])
+    Path(pal_file).write_bytes(np.asarray(palettes, dtype='<u2').tobytes())
+    Path(tile_file).write_bytes(tile_data)
+    Path(map_file).write_bytes(tilemap_data)
+    return rgb
 
 
 def decode_tiles_4bpp_rgb(tiles_raw, palette_rgb, tile_pal_offsets=None):
@@ -737,178 +592,174 @@ def decode_tiles_4bpp_rgb(tiles_raw, palette_rgb, tile_pal_offsets=None):
       Bytes 16-31: bitplanes 2,3 interleaved by row (2 bytes/row x 8 rows)
     Each pixel's 4-bit color index = bp0 | (bp1<<1) | (bp2<<2) | (bp3<<3)
     """
-    N = tiles_raw.shape[0]
-    pixel_indices = np.zeros((N, 8, 8), dtype=np.uint8)
-    for row in range(8):
-        bp0 = tiles_raw[:, 2 * row].astype(np.uint16)
-        bp1 = tiles_raw[:, 2 * row + 1].astype(np.uint16)
-        bp2 = tiles_raw[:, 16 + 2 * row].astype(np.uint16)
-        bp3 = tiles_raw[:, 16 + 2 * row + 1].astype(np.uint16)
-        for px in range(8):
-            bit = 7 - px
-            pixel_indices[:, row, px] = (
-                ((bp0 >> bit) & 1) |
-                (((bp1 >> bit) & 1) << 1) |
-                (((bp2 >> bit) & 1) << 2) |
-                (((bp3 >> bit) & 1) << 3)
-            ).astype(np.uint8)
-    flat_indices = pixel_indices.reshape(N, 64)
-
+    indices = _decode_indices(tiles_raw).reshape(len(tiles_raw), 64)
     if tile_pal_offsets is not None:
-        # Offset indices by per-tile sub-palette base for multi-palette lookup
-        flat_indices = flat_indices.astype(np.uint16) + tile_pal_offsets[:, None]
-
-    rgb = palette_rgb[flat_indices]  # (N, 64, 3)
-    return rgb.reshape(N, 192)
+        indices = indices.astype(np.uint16) + tile_pal_offsets[:, None]
+    return palette_rgb[indices].reshape(len(tiles_raw), 192)
 
 
-def reduce_tiles(tile_file, tilemap_file, palette_file, max_tiles=MAX_TILES):
-    """Reduce tile count to max_tiles using global greedy merge in RGB color space.
+def _decode_indices(tiles):
+    planes = np.unpackbits(tiles.reshape(-1, 2, 8, 2, 1), axis=-1)
+    planes = planes.transpose(0, 2, 4, 1, 3).reshape(-1, 8, 8, 4)
+    return planes @ np.array([1, 2, 4, 8], dtype=np.uint8)
 
-    SNES VRAM budget is $3000 bytes = 384 tiles at 4BPP. Video frames at
-    256x192 can have up to 768 unique tiles (32x24 grid). This function finds
-    the most similar tile pairs across the ENTIRE image and merges them,
-    distributing quality loss evenly rather than concentrating it in specific rows.
 
-    Uses L2 distance on actual RGB color values (decoded through the frame's
-    palette) for accurate visual similarity matching. Only merges tiles that
-    share the same sub-palette to preserve color accuracy.
+def _replacement_costs(indices, entries, palette, source):
+    """Score every stored pattern in each position's own palette, including flips."""
+    costs = np.full((len(entries), len(indices)), np.inf, dtype=np.float32)
+    flips = np.zeros(costs.shape, dtype=np.uint16)
+    pal_ids = (entries >> 10) & 7
+    weights = np.sqrt(RGB_WEIGHTS)
+    for p in np.unique(pal_ids):
+        rows = np.flatnonzero(pal_ids == p)
+        target = (source[rows] * weights).reshape(len(rows), -1)
+        candidates = palette[16 * int(p) + indices] * weights
+        # A flip changes the dot product but leaves the squared norm unchanged.
+        norms = (target * target).sum(axis=1)[:, None] + (candidates ** 2).sum(axis=(1, 2, 3))
+        for flip, oriented in enumerate(_orientations(candidates)):
+            distance = norms - 2 * (target @ oriented.reshape(len(indices), -1).T)
+            better = distance < costs[rows]
+            costs[rows] = np.where(better, distance, costs[rows])
+            flips[rows] = np.where(better, flip << 14, flips[rows])
+    return costs, flips
+
+
+def _select_patterns(costs, current, max_tiles):
+    """Remove the pattern whose loss costs least across all map references.
+
+    Track the next surviving choice at each position. If a replacement itself
+    gets removed later, rescore against the original pixels, never a merge chain.
     """
-    bytes_per_tile = 8 * BPP  # 32 for 4BPP
-
-    with open(tile_file, 'rb') as f:
-        tile_data = f.read()
-    num_tiles = len(tile_data) // bytes_per_tile
-    if num_tiles <= max_tiles:
-        return  # nothing to do
-
-    tiles = np.frombuffer(tile_data, dtype=np.uint8).reshape(num_tiles, bytes_per_tile)
-
-    palette_rgb = read_snes_palette(palette_file)
-
-    # Read tilemap to get per-tile palette assignment
-    with open(tilemap_file, 'rb') as f:
-        tilemap_raw = f.read()
-    tilemap_arr = np.frombuffer(tilemap_raw, dtype=np.uint16).copy()
-    tm_tile_indices = tilemap_arr & 0x3ff
-    tm_pal_bits = (tilemap_arr >> 10) & 0x7
-
-    # Determine palette for each unique tile (from first tilemap reference)
-    tile_palettes = np.zeros(num_tiles, dtype=np.uint8)
-    seen = np.zeros(num_tiles, dtype=bool)
-    for i in range(len(tilemap_arr)):
-        ti = int(tm_tile_indices[i])
-        if ti < num_tiles and not seen[ti]:
-            tile_palettes[ti] = tm_pal_bits[i]
-            seen[ti] = True
-
-    # Decode tiles to RGB using per-tile sub-palettes
-    tile_pal_offsets = tile_palettes.astype(np.uint16) * 16
-    pixels = decode_tiles_4bpp_rgb(tiles, palette_rgb, tile_pal_offsets)  # (N, 192)
-
-    # Compute pairwise L2 squared distance matrix using dot product trick:
-    # ||A-B||^2 = ||A||^2 + ||B||^2 - 2*A.B
-    sq_norms = np.sum(pixels * pixels, axis=1)  # (N,)
-    dot_products = pixels @ pixels.T             # (N, N) via BLAS
-    dist = sq_norms[:, None] + sq_norms[None, :] - 2 * dot_products
-
-    # Block cross-palette merges (set distance to infinity)
-    same_pal = tile_palettes[:, None] == tile_palettes[None, :]
-    dist = np.where(same_pal, dist, np.inf)
-
-    # Get all unique pairs (i < j) sorted by distance
-    rows_idx, cols_idx = np.triu_indices(num_tiles, k=1)
-    pair_dists = dist[rows_idx, cols_idx]
-    sort_order = np.argsort(pair_dists)
-
-    # Greedy merge: iterate through closest pairs, merge when both alive
-    to_remove = num_tiles - max_tiles
-    alive = set(range(num_tiles))
-    merge_target = list(range(num_tiles))  # merge_target[i] = tile that i maps to
-    removed = 0
-
-    for idx in sort_order:
-        if removed >= to_remove:
-            break
-        i = int(rows_idx[idx])
-        j = int(cols_idx[idx])
-        if i not in alive or j not in alive:
-            continue
-        if not np.isfinite(dist[i, j]):
-            break  # only inf-distance pairs remain
-        # Remove the higher-indexed tile, keep the lower
-        alive.discard(j)
-        merge_target[j] = i
-        removed += 1
-
-    # Resolve transitive merges (j->i, but i may also have been merged later)
-    for idx in range(num_tiles):
-        target = merge_target[idx]
-        while merge_target[target] != target:
-            target = merge_target[target]
-        merge_target[idx] = target
-
-    # Re-index surviving tiles to contiguous 0..(max_tiles-1)
-    alive_sorted = sorted(alive)
-    reindex = {}
-    for new_i, old_i in enumerate(alive_sorted):
-        reindex[old_i] = new_i
-
-    # Build final remap: old tile index -> new contiguous index
-    final_remap = np.array([reindex[merge_target[i]] for i in range(num_tiles)],
-                           dtype=np.uint16)
-
-    # Update tilemap (preserve palette/flip flags)
-    tile_indices = tilemap_arr & 0x3ff
-    flags = tilemap_arr & 0xfc00
-    new_indices = final_remap[tile_indices]
-    tilemap_arr = flags | new_indices
-
-    # Write reduced tiles (only surviving tiles, in original order)
-    new_tile_data = tiles[alive_sorted].tobytes()
-    with open(tile_file, 'wb') as f:
-        f.write(new_tile_data)
-
-    # Write updated tilemap
-    with open(tilemap_file, 'wb') as f:
-        f.write(tilemap_arr.tobytes())
+    rows = np.arange(len(current))
+    alive = np.ones(costs.shape[1], dtype=bool)
+    error = costs[rows, current]
+    costs[rows, current] = np.inf
+    alternate = costs.argmin(axis=1)
+    for _ in range(len(alive) - max_tiles):
+        increase = costs[rows, alternate] - error
+        penalty = np.bincount(current, weights=increase, minlength=len(alive))
+        penalty[~alive] = np.inf
+        drop = penalty.argmin()
+        alive[drop] = False
+        moved = current == drop
+        current[moved] = alternate[moved]
+        error[moved] = costs[moved, current[moved]]
+        costs[:, drop] = np.inf
+        costs[moved, current[moved]] = np.inf
+        changed = moved | (alternate == drop)
+        alternate[changed] = costs[changed].argmin(axis=1)
+    return alive
 
 
-def convert_frame_superfamiconv(png_path):
+def reduce_tiles(tile_file, tilemap_file, palette_file, max_tiles=MAX_TILES,
+                 source_rgb=None):
+    """Fit the VRAM budget with source-aware, palette-safe pattern reuse."""
+    if not 1 <= max_tiles <= MAX_TILES:
+        raise ValueError(f'Expected 1..{MAX_TILES} tiles')
+    tiles = np.frombuffer(Path(tile_file).read_bytes(), dtype=np.uint8).reshape(-1, 32)
+    if len(tiles) <= max_tiles:
+        return
+
+    palette = read_snes_palette(palette_file)
+    entries = np.frombuffer(Path(tilemap_file).read_bytes(), dtype='<u2')
+    original = entries & 0x3ff
+    indices = _decode_indices(tiles)
+    if source_rgb is None:
+        # Standalone reduction of an existing frame, including mirrored entries.
+        displayed = np.stack(list(_orientations(indices)))[entries >> 14, original]
+        source = palette[displayed + ((entries >> 10) & 7)[:, None, None] * 16]
+    else:
+        h, w = source_rgb.shape[:2]
+        source = source_rgb.reshape(h // 8, 8, w // 8, 8, 3).transpose(0, 2, 1, 3, 4)
+        source = source.reshape(-1, 8, 8, 3)
+
+    costs, flips = _replacement_costs(indices, entries, palette, source)
+    current = original.copy()
+    alive = _select_patterns(costs, current, max_tiles)
+    flags = entries & 0xfc00
+    moved = current != original
+    flags[moved] = (flags[moved] & 0x3c00) | flips[moved, current[moved]]
+    remap = (np.cumsum(alive) - 1).astype(np.uint16)
+    Path(tile_file).write_bytes(tiles[alive].tobytes())
+    Path(tilemap_file).write_bytes((flags | remap[current]).astype('<u2').tobytes())
+
+
+def convert_frame_superfamiconv(png_path, num_palettes=PALETTES,
+                                dither_method=DEFAULT_DITHER,
+                                max_tiles=MAX_TILES, grayscale=False,
+                                shared_palette=None,
+                                palette_method='tileaware'):
     """Convert one PNG frame to SNES tiles/tilemap/palette.
 
-    Uses per-tile 8-sub-palette optimization with Floyd-Steinberg dithering
-    for smooth gradients and high color fidelity (120 unique colors).
+    Uses per-tile sub-palette optimization with configurable dithering
+    for smooth gradients and high color fidelity.
     """
-    base = png_path[:-4]  # Remove .png
+    base = os.path.splitext(png_path)[0]
     pal_file = base + '.palette'
     tile_file = base + '.tiles'
     map_file = base + '.tilemap'
 
     try:
-        per_tile_palette_optimize(png_path, pal_file, tile_file, map_file)
+        if not 1 <= max_tiles <= MAX_TILES:
+            raise ValueError(f'Expected 1..{MAX_TILES} tiles')
+        source = per_tile_palette_optimize(
+            png_path, pal_file, tile_file, map_file, num_palettes=num_palettes,
+            dither_method=dither_method, grayscale=grayscale,
+            shared_palette=shared_palette, palette_method=palette_method)
+        reduce_tiles(tile_file, map_file, pal_file, max_tiles, source_rgb=source)
+        pad_tilemap(map_file)
     except Exception as e:
         return False, str(e)
-
-    # Reduce tiles to fit in VRAM buffer (384 max at 4BPP)
-    reduce_tiles(tile_file, map_file, pal_file)
-
-    # Pad tilemap to 32x24
-    pad_tilemap(map_file)
 
     return True, ""
 
 
-def convert_chapter_frames(chapter_dir, max_workers=4):
+def compute_chapter_palette(pngs, num_palettes, grayscale, palette_method):
+    """Sample the whole chapter, including its last frame, for both CLI and GUI."""
+    sample = np.linspace(0, len(pngs) - 1, min(20, len(pngs)), dtype=int)
+    return compute_shared_palette([pngs[i] for i in sample], num_palettes,
+                                  grayscale, palette_method)
+
+
+def convert_chapter_frames(chapter_dir, max_workers=4, num_palettes=PALETTES,
+                           dither_method=DEFAULT_DITHER, max_tiles=MAX_TILES,
+                           grayscale=False, shared_palette_enabled=False,
+                           palette_method='tileaware'):
     """Convert all PNG frames in a chapter directory to SNES tiles."""
     pngs = sorted(glob.glob(os.path.join(chapter_dir, "*.gfx_video.png")))
     if not pngs:
         return 0
 
+    # Animation often holds the same frame for several ticks. Reuse only exact
+    # PNG matches within this chapter, preserving every playback timestamp.
+    unique = {}
+    duplicates = []
+    for png in pngs:
+        data = Path(png).read_bytes()
+        key = hashlib.sha256(data).digest()
+        if key in unique:
+            duplicates.append((Path(unique[key]), Path(png)))
+            continue
+        unique[key] = png
+        with Image.open(io.BytesIO(data)) as image:
+            if image.size != (FRAME_WIDTH, FRAME_HEIGHT) or image.mode != 'RGB':
+                raise ValueError(f'{png}: expected RGB {FRAME_WIDTH}x{FRAME_HEIGHT}, '
+                                 f'got {image.mode} {image.width}x{image.height}. Re-extract this chapter.')
+
+    shared_pal = None
+    if shared_palette_enabled:
+        shared_pal = compute_chapter_palette(pngs, num_palettes, grayscale, palette_method)
+
     converted = 0
     failed = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {executor.submit(convert_frame_superfamiconv, p): p for p in pngs}
+        futures = {executor.submit(convert_frame_superfamiconv, p,
+                                   num_palettes=num_palettes,
+                                   dither_method=dither_method,
+                                   max_tiles=max_tiles,
+                                   grayscale=grayscale,
+                                   shared_palette=shared_pal,
+                                   palette_method=palette_method): p for p in unique.values()}
         for future in concurrent.futures.as_completed(futures):
             success, err = future.result()
             if success:
@@ -918,7 +769,38 @@ def convert_chapter_frames(chapter_dir, max_workers=4):
                 if failed <= 3:  # Only print first few errors
                     print(f"    WARN: Failed {os.path.basename(futures[future])}: {err}")
 
+    if not failed:
+        for original, copy in duplicates:
+            for ext in ('.tiles', '.tilemap', '.palette'):
+                shutil.copyfile(original.with_suffix(ext), copy.with_suffix(ext))
+        converted += len(duplicates)
     return converted
+
+
+def _conversion_signature(pngs, args):
+    """Invalidate legacy conversions and any change to input frames or quality."""
+    return {
+        'encoder': 2,
+        'method': args.palette_method, 'palettes': args.palettes,
+        'shared': args.shared_palette, 'dither': args.dither,
+        'grayscale': args.grayscale, 'tiles': args.max_tiles,
+        'frames': _png_signature(pngs),
+    }
+
+
+def _cache_matches(stamp, signature, pngs):
+    try:
+        if json.loads(stamp.read_text()) != signature:
+            return False
+        for p in pngs:
+            size = p.with_suffix('.tiles').stat().st_size
+            if (not 0 < size <= 32 * signature['tiles'] or size % 32
+                    or p.with_suffix('.tilemap').stat().st_size != TILEMAP_TARGET_SIZE
+                    or p.with_suffix('.palette').stat().st_size != 32 * signature['palettes']):
+                return False
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 # ---------- Main Pipeline ----------
@@ -939,236 +821,148 @@ def main():
                         help='Skip audio extraction')
     parser.add_argument('--clean', action='store_true',
                         help='Remove existing video frames before extraction')
-    parser.add_argument('--framefile', type=str, default=str(CLIFF_FRAMEFILE),
+    parser.add_argument('--framefile', type=str, default=None,
                         help=f'Path to cliff.txt frame index (default: {CLIFF_FRAMEFILE})')
     parser.add_argument('--video', type=str, default=None,
                         help='Path to .m2v video file (default: auto-detected from cliff.txt)')
     parser.add_argument('--audio', type=str, default=None,
                         help='Path to .ogg audio file (default: auto-detected from cliff.txt)')
+    parser.add_argument('--frame-offset', type=int, default=0,
+                        help='Adjust video and audio by this many laserdisc frames')
+    parser.add_argument('--dither', type=str, default=DEFAULT_DITHER,
+                        choices=[DITHER_NONE, DITHER_FLOYD_STEINBERG, DITHER_ORDERED],
+                        help='Dithering method (default: %(default)s)')
+    parser.add_argument('--palettes', type=int, default=PALETTES,
+                        help='Number of sub-palettes per frame (default: %(default)s)')
+    parser.add_argument('--max-tiles', type=int, default=MAX_TILES,
+                        help='Maximum tiles per frame (default: %(default)s)')
+    parser.add_argument('--grayscale', action='store_true',
+                        help='Convert frames to grayscale before processing')
+    parser.add_argument('--shared-palette', action='store_true',
+                        help='Use shared palette across all frames in each chapter')
+    parser.add_argument('--palette-method', type=str, default='tileaware',
+                        choices=['kmeans', 'tileaware'],
+                        help='Palette optimization method (default: %(default)s)')
+    parser.add_argument('--scale-mode', type=str, default=SCALE_STRETCH,
+                        choices=[SCALE_STRETCH, SCALE_FIT, SCALE_CROP],
+                        help='Frame scaling mode (default: %(default)s)')
+    parser.add_argument('--aspect-ratio', type=str, default=None,
+                        help='Aspect ratio override for fit/crop modes (e.g. 16:9)')
+    parser.add_argument('--scene', type=str, default=None,
+                        choices=list(SCENE_PREFIXES.keys()),
+                        help='Process only chapters belonging to a specific scene')
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error('--workers must be positive')
+    if not 1 <= args.palettes <= PALETTES:
+        parser.error(f'--palettes must be in 1..{PALETTES}')
+    if not 1 <= args.max_tiles <= MAX_TILES:
+        parser.error(f'--max-tiles must be in 1..{MAX_TILES}')
+
+    scene_prefix = SCENE_PREFIXES.get(args.scene)
 
     print("=" * 60)
     print("MSU-1 Video Data Generator - Cliff Hanger Arcade")
     print("=" * 60)
     print(f"Chapters dir: {CHAPTERS_DIR}")
     print(f"Output MSU:   {OUTPUT_MSU}")
-    print(f"MSU title:    {MSU_TITLE}")
     print(f"Workers:      {args.workers}")
-    print(f"Resolution:   {FRAME_WIDTH}x{FRAME_HEIGHT} ({TILEMAP_WIDTH}x{TILEMAP_HEIGHT} tiles)")
-    print(f"Max tiles:    {MAX_TILES} (VRAM $3000 bytes at {BPP}BPP)")
-    print(f"Colors:       {MAX_COLORS} ({PALETTES} sub-palettes)")
 
-    ffmpeg_path, needs_win_paths = get_ffmpeg()
-    print(f"ffmpeg:       {ffmpeg_path}")
-    print(f"superfamiconv: {SUPERFAMICONV}")
+    print(f"ffmpeg:       {FFMPEG}")
+    print(f"Dithering:    {args.dither}")
+    print(f"Palette opt:  {args.palette_method}")
+    print(f"Palettes:     {args.palettes}")
+    print(f"Max tiles:    {args.max_tiles}")
+    print(f"Scale mode:   {args.scale_mode}")
+    if args.aspect_ratio:
+        print(f"Aspect ratio: {args.aspect_ratio}")
+    if args.grayscale:
+        print(f"Grayscale:    Yes")
+    if args.shared_palette:
+        print(f"Shared pal:   Yes (per-chapter)")
+    if args.scene:
+        print(f"Scene filter: {args.scene} (prefix: {scene_prefix})")
 
-    # Discover video/audio paths from cliff.txt (or use explicit overrides)
-    if args.video and args.audio:
-        video_path = args.video
-        audio_path = args.audio
-    else:
-        if not os.path.exists(args.framefile):
-            print(f"\nERROR: Frame index not found: {args.framefile}")
-            print(f"  Place cliff.txt in the cliff/ directory.")
-            sys.exit(1)
-        print(f"Frame index:  {args.framefile}")
-        detected_video, detected_audio = parse_cliff_framefile(args.framefile)
-        video_path = args.video or detected_video
-        audio_path = args.audio or detected_audio
-
-    if not args.skip_extract:
-        if not os.path.exists(video_path):
-            print(f"\nERROR: Video file not found: {video_path}")
-            print(f"  Place the Cliff Hanger .m2v file in the cliff/ directory.")
-            sys.exit(1)
-        else:
-            video_size_mb = os.path.getsize(video_path) / 1024 / 1024
-            print(f"Video file:   {video_path} ({video_size_mb:.1f} MB)")
-
-    if not args.skip_audio:
-        if not os.path.exists(audio_path):
-            print(f"\nWARNING: Audio file not found: {audio_path}")
-            print(f"  Place the Cliff Hanger .ogg file in the cliff/ directory.")
-            print(f"  Audio extraction will be skipped.")
-            args.skip_audio = True
-        else:
-            audio_size_mb = os.path.getsize(audio_path) / 1024 / 1024
-            print(f"Audio file:   {audio_path} ({audio_size_mb:.1f} MB)")
-
-    print(f"\nSource format: Single .m2v file at {SOURCE_FPS}fps")
-    print()
-
-    # Build chapter list
-    if not os.path.isdir(CHAPTERS_DIR):
-        print(f"ERROR: Chapters directory not found: {CHAPTERS_DIR}")
-        print(f"  Run 'make' first to generate chapter data from XML events.")
-        sys.exit(1)
+    if args.aspect_ratio:
+        try:
+            width, height = map(int, args.aspect_ratio.replace('/', ':').split(':'))
+            if min(width, height) <= 0:
+                raise ValueError
+            args.aspect_ratio = f'{width}:{height}'
+        except ValueError:
+            parser.error('--aspect-ratio must be two positive integers like 4:3')
 
     chapters = []
-    for chapter_name in sorted(os.listdir(CHAPTERS_DIR)):
-        chapter_dir = os.path.join(CHAPTERS_DIR, chapter_name)
-        if not os.path.isdir(chapter_dir):
+    for cdir in sorted(Path(CHAPTERS_DIR).iterdir()):
+        if (not cdir.is_dir() or (args.chapter and cdir.name != args.chapter)
+                or (scene_prefix and not cdir.name.startswith(scene_prefix))):
             continue
-        xml_path = os.path.join(EVENTS_DIR, chapter_name + '.xml')
-        if not os.path.exists(xml_path):
-            continue  # Skip non-XML chapters (include files, etc.)
-        if args.chapter and chapter_name != args.chapter:
-            continue
-        chapters.append((chapter_name, chapter_dir, xml_path))
-
-    print(f"Found {len(chapters)} chapters to process\n")
-
+        xml = Path(EVENTS_DIR) / (cdir.name + '.xml')
+        if xml.is_file():
+            chapters.append((cdir.name, cdir, xml))
     if not chapters:
-        print("ERROR: No chapters found. Ensure data/events/ and data/chapters/ are populated.")
-        sys.exit(1)
+        parser.error('No matching chapters. Check data/chapters and data/events.')
 
-    # ========== Phase 1: Extract video frames ==========
-    total_frames = 0
-    extract_errors = 0
-    skipped_no_frame = 0
+    total_frames = total_audio = 0
+    cached_only = args.skip_extract and args.skip_audio
+    video, audio, origin = (None, None, 0) if cached_only else resolve_sources(args)
+    ranges = list(chapter_ranges(chapters, origin, allow_manual=cached_only))
+    timelines = {cdir: [first, last] for cdir, first, last in ranges}
+    # A former video branch may now be a zero-duration jump. Suppress stale
+    # tiles/PCM on those routes without deleting any user-provided files.
+    for name, cdir, xml in chapters:
+        if cdir not in timelines and (any(cdir.glob('*.gfx_video.tiles'))
+                                      or (cdir / '.msu-source.json').exists()
+                                      or (cdir / '.msu-encoder.json').exists()):
+            _write_manifest(cdir / '.msu-encoder.json', {'frames': []})
+    chapters = [item for item in chapters if item[1] in timelines]
+
     if not args.skip_extract:
-        print("--- Phase 1: Extracting video frames (ffmpeg from cliff.m2v) ---")
-        extract_start = time.time()
+        print(f'--- Phase 1: Extracting video frames from {video} (LD origin {origin}) ---')
+        total_frames = extract_video(ranges, video, origin, args)
+    if not args.skip_audio and audio:
+        print(f'--- Phase 1b: Extracting audio from {audio} ---')
+        total_audio = extract_audio(ranges, audio, origin, args)
 
-        for i, (name, cdir, xml) in enumerate(chapters):
-            info = parse_chapter_xml(xml)
-            if info['duration_ms'] <= 0:
-                if (i + 1) % 50 == 0 or i == 0:
-                    print(f"[{i+1:3d}/{len(chapters)}] {name}: skip (0 duration)")
-                continue
+    print('--- Phase 1c: Copying PCM files to numbered output ---')
+    print(f'Copied {copy_tracks(chapters)} PCM tracks')
 
-            if args.clean:
-                for f in glob.glob(os.path.join(cdir, "*.gfx_video.png")):
-                    os.remove(f)
-
-            existing = glob.glob(os.path.join(cdir, "*.gfx_video.png"))
-            if existing and not args.clean:
-                n = len(existing)
-                total_frames += n
-                if (i + 1) % 50 == 0 or i == len(chapters) - 1:
-                    print(f"[{i+1:3d}/{len(chapters)}] {name}: {n} frames (cached)")
-                continue
-
-            if info.get('start_frame') is None or info.get('end_frame') is None:
-                skipped_no_frame += 1
-                if skipped_no_frame <= 10:
-                    print(f"[{i+1:3d}/{len(chapters)}] {name}: SKIP (no frame attributes)")
-                continue
-
-            n = extract_chapter_frames(info, cdir, video_path)
-            if n > 0:
-                total_frames += n
-                print(f"[{i+1:3d}/{len(chapters)}] {name}: {n} frames "
-                      f"(ld frames {info['start_frame']}-{info['end_frame']})")
-            elif n == 0:
-                print(f"[{i+1:3d}/{len(chapters)}] {name}: 0 frames (skipped)")
-            else:
-                print(f"[{i+1:3d}/{len(chapters)}] {name}: EXTRACTION ERROR")
-                extract_errors += 1
-
-        extract_elapsed = time.time() - extract_start
-        print(f"\nExtraction done: {total_frames} frames in {extract_elapsed:.1f}s "
-              f"({extract_errors} errors, {skipped_no_frame} skipped no frame attrs)\n")
-    else:
-        for name, cdir, xml in chapters:
-            total_frames += len(glob.glob(os.path.join(cdir, "*.gfx_video.png")))
-        print(f"Skipping extraction. {total_frames} existing PNG frames found.\n")
-
-    # ========== Phase 2: Extract audio per chapter ==========
-    total_audio = 0
-    audio_errors = 0
-    if not args.skip_audio:
-        print("--- Phase 2: Extracting audio per chapter (ffmpeg from cliff.ogg) ---")
-        audio_start = time.time()
-
-        for i, (name, cdir, xml) in enumerate(chapters):
-            info = parse_chapter_xml(xml)
-            if info['duration_ms'] <= 0:
-                continue
-
-            pcm_path = os.path.join(cdir, "sfx_video.pcm")
-            if os.path.exists(pcm_path) and not args.clean:
-                total_audio += 1
-                if (i + 1) % 50 == 0 or i == len(chapters) - 1:
-                    print(f"[{i+1:3d}/{len(chapters)}] {name}: audio (cached)")
-                continue
-
-            if extract_chapter_audio(info, cdir, audio_path):
-                total_audio += 1
-                if (i + 1) % 50 == 0 or i == len(chapters) - 1:
-                    print(f"[{i+1:3d}/{len(chapters)}] {name}: audio extracted")
-            else:
-                audio_errors += 1
-                if audio_errors <= 5:
-                    print(f"[{i+1:3d}/{len(chapters)}] {name}: AUDIO ERROR")
-
-        audio_elapsed = time.time() - audio_start
-        print(f"\nAudio extraction done: {total_audio} chapters in {audio_elapsed:.1f}s "
-              f"({audio_errors} errors)\n")
-    else:
-        for name, cdir, xml in chapters:
-            if os.path.exists(os.path.join(cdir, "sfx_video.pcm")):
-                total_audio += 1
-        print(f"Skipping audio extraction. {total_audio} existing PCM files found.\n")
-
-    # ========== Phase 2b: Copy PCM files to numbered output ==========
-    pcm_copied = 0
-    if total_audio > 0:
-        print("--- Phase 2b: Copying PCM files to numbered output ---")
-        build_dir = os.path.dirname(OUTPUT_MSU)
-        os.makedirs(build_dir, exist_ok=True)
-        final_dir = str(DISTRIBUTION)
-        os.makedirs(final_dir, exist_ok=True)
-
-        for name, cdir, xml in chapters:
-            pcm_path = os.path.join(cdir, "sfx_video.pcm")
-            if not os.path.exists(pcm_path):
-                continue
-
-            # Read chapter ID from chapter.id.NNN file
-            id_files = [f for f in os.listdir(cdir) if f.startswith('chapter.id')]
-            if not id_files:
-                continue
-            try:
-                chapter_id = int(id_files[0].split('chapter.id')[-1].lstrip('.'))
-            except ValueError:
-                continue
-
-            out_name = f"{ROM_NAME}-{chapter_id}.pcm"
-            build_pcm = os.path.join(build_dir, out_name)
-            shutil.copy2(pcm_path, build_pcm)
-            pcm_copied += 1
-
-            if os.path.isdir(final_dir):
-                shutil.copy2(pcm_path, os.path.join(final_dir, out_name))
-
-        print(f"Copied {pcm_copied} PCM files to {build_dir}")
-        if os.path.isdir(final_dir):
-            print(f"Also copied to {final_dir}")
-        print()
-
-    # ========== Phase 3: Convert frames to SNES tiles ==========
+    # Phase 2: Convert frames to SNES tiles
     total_converted = 0
     if not args.skip_convert:
-        print(f"--- Phase 3: Converting frames to SNES tiles "
-              f"(Floyd-Steinberg dithering, {args.workers} workers) ---")
+        print(f"--- Phase 2: Converting frames to SNES tiles ({args.dither} dither, {args.workers} workers) ---")
         convert_start = time.time()
 
         for i, (name, cdir, xml) in enumerate(chapters):
-            pngs = glob.glob(os.path.join(cdir, "*.gfx_video.png"))
-            existing_tiles = glob.glob(os.path.join(cdir, "*.gfx_video.tiles"))
-
+            pngs = sorted(Path(cdir).glob("*.gfx_video.png"))
+            source = cdir / '.msu-source.json'
+            if source.exists() and args.skip_extract:
+                cached = _read_manifest(source) or {}
+                if cached.get('frames') != _png_signature(pngs) or cached.get('ld') != timelines[cdir]:
+                    raise ValueError(f'{name}: incomplete or changed video cache. Re-extract this chapter.')
             if not pngs:
                 continue
 
-            if len(existing_tiles) == len(pngs) and not args.clean:
-                total_converted += len(existing_tiles)
-                if (i + 1) % 50 == 0 or i == len(chapters) - 1:
-                    print(f"[{i+1:3d}/{len(chapters)}] {name}: "
-                          f"{len(existing_tiles)} tiles (cached)")
+            stamp = Path(cdir) / ".msu-encoder.json"
+            signature = _conversion_signature(pngs, args)
+            if not args.clean and _cache_matches(stamp, signature, pngs):
+                print(f"[{i+1:3d}/{len(chapters)}] {name}: {len(pngs)} tiles (cached)")
+                total_converted += len(pngs)
                 continue
 
-            n = convert_chapter_frames(cdir, max_workers=args.workers)
+            # An interrupted rebuild must not leave an old, valid-looking stamp.
+            _write_manifest(stamp, {"incomplete": True})
+
+            n = convert_chapter_frames(cdir, max_workers=args.workers,
+                                       num_palettes=args.palettes,
+                                       dither_method=args.dither,
+                                       max_tiles=args.max_tiles,
+                                       grayscale=args.grayscale,
+                                       shared_palette_enabled=args.shared_palette,
+                                       palette_method=args.palette_method)
+            if n != len(pngs):
+                sys.exit(f"ERROR: {name} converted {n}/{len(pngs)} frames. Packaging stopped.")
+            _write_manifest(stamp, signature)
             total_converted += n
             print(f"[{i+1:3d}/{len(chapters)}] {name}: {n}/{len(pngs)} converted")
 
@@ -1179,9 +973,9 @@ def main():
             total_converted += len(glob.glob(os.path.join(cdir, "*.gfx_video.tiles")))
         print(f"Skipping conversion. {total_converted} existing tile files found.\n")
 
-    # ========== Phase 4: Package .msu file ==========
+    # Phase 3: Package .msu file
     if not args.skip_package:
-        print("--- Phase 4: Packaging .msu file ---")
+        print("--- Phase 3: Packaging .msu file ---")
 
         # Ensure build directory exists
         os.makedirs(os.path.dirname(OUTPUT_MSU), exist_ok=True)
@@ -1193,6 +987,7 @@ def main():
             '-outfile', OUTPUT_MSU,
             '-bpp', str(BPP),
             '-fps', str(FPS),
+            '-copyaudio', '0',
         ]
         print(f"Running: {' '.join(cmd)}")
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
@@ -1207,19 +1002,18 @@ def main():
             os.makedirs(os.path.dirname(final_path), exist_ok=True)
             shutil.copy2(OUTPUT_MSU, final_path)
             print(f"Copied to: {final_path}")
+            if not args.skip_audio and (PROJECT_ROOT / 'data/sounds/loud_thunder.wav').is_file():
+                from convert_roar_pcm import generate_thunder
+                generate_thunder()
         else:
-            print(f"ERROR packaging .msu:")
-            print(result.stderr)
-            sys.exit(1)
+            sys.exit(f"ERROR packaging .msu: {result.stderr}")
     else:
         print("Skipping .msu packaging.\n")
 
-    # ========== Summary ==========
     print("\n" + "=" * 60)
     print("Done!")
     print(f"  Frames extracted: {total_frames}")
     print(f"  Audio extracted:  {total_audio}")
-    print(f"  PCM files copied: {pcm_copied}")
     print(f"  Tiles converted:  {total_converted}")
     if os.path.exists(OUTPUT_MSU):
         print(f"  MSU file size:    {os.path.getsize(OUTPUT_MSU) / 1024 / 1024:.1f} MB")
@@ -1227,4 +1021,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (OSError, ValueError, ET.ParseError, subprocess.SubprocessError) as error:
+        sys.exit(f'ERROR: {error}')

@@ -49,7 +49,8 @@ _pause.doPause:
 		  lda #PAUSE.BRIGHTNESS
 		  CALL Brightness.fadeTo.MTD this.brightness
 		  rep #$31
-		  lda.w #(JOY_DIR_LEFT | JOY_DIR_RIGHT | JOY_BUTTON_A | JOY_BUTTON_B) ~$ffff
+		  ; A frozen prompt must never consume a move, including Up or Down.
+		  lda.w #(JOY_BUTTON_START | JOY_BUTTON_SELECT)
 		  ldx #INPUT.DEVICE.ID.0
 		  jsr core.input.setMask
 
@@ -59,6 +60,14 @@ _pause.doPause:
 		  sta.b this.screenMode.saved
 		  ora.b #BGMODE_PRIORITY_LAYER_3
 		  sta.w ScreenMode
+
+		  ; Keep the live prompt in OAM, hidden beneath the pause overlay.
+		  lda.w MainScreen
+		  and.b #T_OBJ_ENABLE
+		  sta.b this.sprites.saved
+		  lda.w MainScreen
+		  and.b #T_OBJ_ENABLE ~$ff
+		  sta.w MainScreen
 
 		  ;create text layer for pause overlay
 		  rep #$31
@@ -77,6 +86,9 @@ _pause.sceneValid:
 		  adc #T_sceneName.1.PTR
 		  sta.w GLOBAL.pauseSceneNameIdx
 
+_pause.refresh:
+		  lda.w GLOBAL.credits
+		  sta.b this.creditsShown
 		  ;push print args onto stack (deepest=arg.2, shallowest=arg.0)
 		  ;arg.2 = chapter
 		  rep #$31
@@ -126,9 +138,10 @@ _pause.doUnpause:
 		  lda.b this.screenMode.saved
 		  sta.w ScreenMode
 
-		  ;clear BG3 from MainScreen
+		  ; Restore sprites without changing the current video buffer.
 		  lda.w MainScreen
-		  and.b #T_BG3_ENABLE ~$ff
+		  and.b #(T_BG3_ENABLE | T_OBJ_ENABLE) ~$ff
+		  ora.b this.sprites.saved
 		  sta.w MainScreen
 
 		  rep #$31
@@ -136,21 +149,28 @@ _pause.doUnpause:
 		  jsr core.input.resetMask
 
 _pause.noPauseToggle:
-;sometimes, msu1 video keeps on playing even if paused, so we just keep on calling pause until it registers (bad hack).
   sep #$20
   lda this.status
-  beq +
+  beq _pause.done
+    ; SELECT is still handled by Event.chapter. Redraw once it adds a coin.
+    rep #$31
+    lda.w GLOBAL.credits
+    cmp.b this.creditsShown
+    beq +
+      jmp _pause.refresh
++   sep #$20
+    ; Keep the audio muted while paused.
     lda.w FrameCounter
     and #$1f
-    bne +
+    bne _pause.done
 
     jsr abstract.Iterator.reset
     lda.b #OBJID.Msu1
     jsr abstract.Iterator.each.byId
-    bcc +
+    bcc _pause.done
       CALL Msu1.pause.MTD iterator.target
 
-+
+_pause.done:
   rts
 
   CLASS Pause

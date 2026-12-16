@@ -8,8 +8,9 @@
 	<events>
 		<event type="checkpoint">
 			<timeline>
-				<timestart min="3" second="20" ms="200" />
+				<timestart min="3" second="20" ms="200" frame="6000" />
 			</timeline>
+			<result><none name="gtwy_move14" /></result>
 		</event>
 		<event type="direction" automacro="direction">
 			<timeline>
@@ -18,6 +19,7 @@
 			</timeline>
 			<params>
 				<str key="type" value="left" />
+				<int key="wrong_mask" value="36224" />
 			</params>
 			<result><playchapter name="gtwy_move15" /></result>
 		</event>

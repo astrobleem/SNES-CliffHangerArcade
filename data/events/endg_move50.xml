@@ -1,20 +1,27 @@
 <chapter name="endg_move50">
 	<timeline>
-		<timestart min="25" second="24" ms="358" frame="45685" />
-		<timeend min="26" second="4" ms="231" frame="46880" />
+		<timestart min="25" second="24" ms="356" frame="45685" />
+		<timeend min="26" second="4" ms="229" frame="46880" />
 	</timeline>
 	<params />
 	<macros />
 	<events>
+		<event type="checkpoint">
+			<timeline>
+				<timestart min="25" second="24" ms="356" frame="45685" />
+			</timeline>
+			<result><none name="endg_move45" /></result>
+		</event>
 		<event type="direction" automacro="action">
 			<timeline>
-				<timestart min="25" second="24" ms="358" frame="45685" />
-				<timeend min="25" second="25" ms="359" frame="45715" />
+				<timestart min="25" second="24" ms="356" frame="45685" />
+				<timeend min="25" second="25" ms="357" frame="45715" />
 			</timeline>
 			<params>
 				<str key="type" value="action" />
+				<int key="wrong_mask" value="3840" />
 			</params>
-			<result><playchapter name="title_screen" /></result>
+			<result><playchapter name="scene_router" /></result>
 		</event>
 	</events>
 	<result><playchapter name="endg_death05" /></result>

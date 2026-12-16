@@ -18,8 +18,6 @@
   sta.b event.resultTarget
   lda OBJECT.CALL.ARG.5,s
   sta.b event.chapterId
-  lda OBJECT.CALL.ARG.6,s
-  sta.b this.hasDash
 
   ;kill all pending events except self
   jsr abstract.Iterator.killOthers
@@ -35,7 +33,19 @@
     bra -
 +  
 
+  stz.w GLOBAL.moveDeadline
+  stz.w GLOBAL.moveChoices
+  stz.w GLOBAL.acceptedTarget
+  stz.w GLOBAL.moveFailed
   NEW Player.CLS.PTR event.player
+
+  ; Routing markers have no media. Even a seek to offset zero would try
+  ; to read the MSU file header as a chapter.
+  lda.b event.endFrame
+  bne +
+    stz.w GLOBAL.currentFrame
+    rts
++
 
   NEW Brightness.CLS.PTR this.brightness
   lda #BRIGHTNESS.FULL
@@ -43,19 +53,12 @@
 
   NEW Msu1.CLS.PTR event.msu1Handler
 
+  ; Last chapter argument is the first visible prompt frame + 1, or 0.
+  lda OBJECT.CALL.ARG.6,s
+  pha
   lda.b event.chapterId
   CALL Msu1.playVideo.MTD event.msu1Handler
-
- 
-  lda this.hasDash
-  beq +
-	NEW SteeringWheel.CLS.PTR this.sprite.steeringWheel 21 112
-    NEW Background.dashboard.CLS.PTR this.bg.dashboard 0 128
-    rts
-+
-  ;kill all dash objects if scene has none
-  lda.w #OBJECT.PROPERTIES.isDash
-  jsr abstract.Iterator.kill.byProperties
+  pla
 
   rts
 
@@ -72,6 +75,35 @@
       inc a
       sta.w GLOBAL.credits
 _chapterPlay.noCoin:
+  lda.w GLOBAL.gameMode
+  beq _chapterPlay.normal
+  ; Any new press ends the demo. SELECT has already added its credit.
+  ldx #INPUT.DEVICE.ID.0
+  jsr core.input.get.trigger
+  and.w #$fff0
+  beq _chapterPlay.normal
+    stz.w inputDevice.trigger
+    NEW Script.CLS.PTR oopCreateNoPtr title_screen
+    rts
+_chapterPlay.normal:
+  ; A successful move chooses the next script but must leave the clip
+  ; playing until its cut. A miss goes to the death clip at the deadline,
+  ; even if the success clip has a long tail (especially the ending).
+  lda.w GLOBAL.acceptedTarget
+  beq _chapterPlay.pending
+    sta.b event.resultTarget
+    bra _chapterPlay.checkEnd
+_chapterPlay.pending:
+  lda.w GLOBAL.moveFailed
+  bne _chapterPlay.failure
+  lda.w GLOBAL.moveDeadline
+  beq _chapterPlay.checkEnd
+  jsr GLOBAL.checkFrameReached
+  bcc _chapterPlay.checkEnd
+_chapterPlay.failure:
+  jsr abstract.Event.triggerResult
+  rts
+_chapterPlay.checkEnd:
   jsr abstract.Event.checkResult
   rts
 
@@ -82,5 +114,4 @@ _chapterPlay.noCoin:
   rts
 
   CLASS Event.chapter
-.ends	
-	
+.ends

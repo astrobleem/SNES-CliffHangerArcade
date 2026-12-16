@@ -1,18 +1,25 @@
 <chapter name="endg_move10">
 	<timeline>
-		<timestart min="23" second="57" ms="37" frame="43068" />
-		<timeend min="23" second="57" ms="838" frame="43092" />
+		<timestart min="23" second="57" ms="36" frame="43068" />
+		<timeend min="23" second="58" ms="37" frame="43098" />
 	</timeline>
 	<params />
 	<macros />
 	<events>
+		<event type="checkpoint">
+			<timeline>
+				<timestart min="23" second="57" ms="36" frame="43068" />
+			</timeline>
+			<result><none name="endg_move06" /></result>
+		</event>
 		<event type="direction" automacro="feet">
 			<timeline>
-				<timestart min="23" second="57" ms="37" frame="43068" />
-				<timeend min="23" second="58" ms="38" frame="43098" />
+				<timestart min="23" second="57" ms="36" frame="43068" />
+				<timeend min="23" second="58" ms="37" frame="43098" />
 			</timeline>
 			<params>
 				<str key="type" value="feet" />
+				<int key="wrong_mask" value="3840" />
 			</params>
 			<result><playchapter name="endg_move11" /></result>
 		</event>

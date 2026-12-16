@@ -6,4 +6,11 @@
     .dw csno_start_alive.events
     .db :csno_start_alive.events
 
+    sep #$20
+    lda #1
+    sta.w GLOBAL.currentScene
+    rep #$20
+    lda #1
+    sta.w GLOBAL.sceneRow
+
     DIE

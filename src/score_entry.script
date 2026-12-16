@@ -1,10 +1,11 @@
 
   SCRIPT score_entry
 
-  .def objScoreMsu1 hashPtr.1
   .def objScoreText hashPtr.2
   .def objBackground3 hashPtr.3
   .def objNameEntry hashPtr.8
+  .def score.waitStart this._tmp+8
+  .def score.final this._tmp+10
   ;--- Stop HDMA hardware and flush DMA queue before cleanup ---
   ;(prevents stale DMA entries from firing after objects are destroyed)
   jsr core.dma.resetHardware
@@ -15,6 +16,9 @@
 
   lda.w #OBJECT.PROPERTIES.isEvent
   jsr abstract.Iterator.kill.byProperties
+
+  lda.w #OBJID.Pause
+  jsr abstract.Iterator.kill.byId
 
   ;kill sprites if there are any left, especially HUD-singletons!
   lda.w #OBJECT.PROPERTIES.isSprite
@@ -34,7 +38,7 @@
   jsr abstract.Iterator.kill.byId
   lda.w #OBJID.Background.generic
   jsr abstract.Iterator.kill.byId
-  lda.w #OBJID.Background.textlayer.16x16
+  lda.w #OBJID.Background.textlayer.8x8
   jsr abstract.Iterator.kill.byId
 
   ;flush DMA queue again — Background kills may have triggered DMA in their
@@ -45,11 +49,6 @@
   jsr core.vram.init
   jsr core.cgram.clear
 
-  NEW Msu1.audio.CLS.PTR objScoreMsu1
-
-  lda.w #1
-  CALL Msu1.audio.playAudio.MTD objScoreMsu1
-
   sep #$20
   lda.b #BGMODE_MODE_1 | BGMODE_PRIORITY_LAYER_3
   sta.w ScreenMode
@@ -59,20 +58,13 @@
   rep #$31
 
   NEW Brightness.CLS.PTR objFameBrightness
-  NEW Background.textlayer.16x16.CLS.PTR objScoreText
+  NEW Background.textlayer.8x8.CLS.PTR objScoreText
+  CALL Background.textlayer.8x8.useDarkText.MTD objScoreText
   NEW Background.generic.CLS.PTR objBackground3 BG.LAYER.0 BG.scoreentry.PTR
 
-
-  lda #OBJID.Score
-  ldx #sort.score.score
-  jsr abstract.Sort.byId
-
-  lda #T_scoreEntry.PTR
-  CALL Background.textlayer.16x16.print.MTD objScoreText
-
   NEW Player.CLS.PTR objPlayer
-  NEW Player.nameInput.CLS.PTR objNameEntry
-
+  CALL Player.getScore.MTD objPlayer
+  sta.b score.final
 
   lda #BRIGHTNESS.FULL
   CALL Brightness.fadeTo.MTD objFameBrightness 
@@ -84,30 +76,79 @@
   ldy #213
   jsr core.irq.position.set
 
+  lda.w FrameCounter
+  sta.b score.waitStart
+
+  ; Ask for initials only if this score can actually enter the saved table.
+  lda #OBJID.Score
+  ldx #sort.score.score
+  jsr abstract.Sort.byId
+  jsr abstract.Iterator.reset
+- lda #OBJID.Score
+  jsr abstract.Iterator.each.byId
+  bcc _score_entry.qualifies
+  lda.b iterator.count
+  cmp #HIGHSCORE.COUNT
+  bcc -
+  CALL Score.getScore.MTD iterator.target
+  cmp.b score.final
+  bcc _score_entry.qualifies
+
+  pei (score.final)
+  lda #T_gameOver.PTR
+  CALL Background.textlayer.8x8.print.MTD objScoreText
+  pla
+  CALL Background.textlayer.8x8.flush.MTD objScoreText
+  jsr SavePC
+  ldx #INPUT.DEVICE.ID.0
+  jsr core.input.get.trigger
+  and.w #(JOY_BUTTON_START | JOY_BUTTON_A)
+  bne +
+    lda.w FrameCounter
+    sec
+    sbc.b score.waitStart
+    cmp #300
+    bcs +
+      rts
++ jmp _score_entry.cleanup
+
+_score_entry.qualifies:
+  lda #T_scoreEntry.PTR
+  CALL Background.textlayer.8x8.print.MTD objScoreText
+  NEW Player.nameInput.CLS.PTR objNameEntry
+
   jsr SavePC
 
+  ; A cabinet left unattended must return to the menu without saving initials.
+  lda.w FrameCounter
+  sec
+  sbc.b score.waitStart
+  cmp #3600
+  bcc +
+    CALL Player.nameInput.kill.MTD objNameEntry
+    jmp _score_entry.cleanup
++
   lda.w FrameCounter
   bit #%111
   beq +
     rts
 +
 
-  CALL Player.getScore.MTD objPlayer
-  pha
+  pei (score.final)
 
   CALL Player.nameInput.getScreenBuffer.MTD objNameEntry
   phy
   phx
   lda #T_scoreEntryName.PTR
 
-  CALL Background.textlayer.16x16.print.MTD objScoreText
+  CALL Background.textlayer.8x8.print.MTD objScoreText
 
   pla
   pla
   pla
 
 
-  CALL Background.textlayer.16x16.flush.MTD objScoreText
+  CALL Background.textlayer.8x8.flush.MTD objScoreText
 
   ;wait until name has been entered
   CALL Player.nameInput.getName.MTD objNameEntry
@@ -120,8 +161,7 @@
   phy
   phx
   ;score record score
-  CALL Player.getScore.MTD objPlayer
-  pha
+  pei (score.final)
   NEW Score.CLS.PTR oopCreateNoPtr
   pla
   pla
@@ -147,10 +187,11 @@
       bra -- ;try again until no more score objects than allowed are present
 
 +
-  ;save all hightscore objects
+  ;save all high-score objects
   lda.w #OBJECT.PROPERTIES.isSerializable
   jsr core.persistency.save
 
+_score_entry.cleanup:
   lda #BRIGHTNESS.NONE
   CALL Brightness.fadeTo.MTD objFameBrightness
 
@@ -162,14 +203,13 @@
 +++
 
   CALL Background.generic.kill.MTD objBackground3
-  CALL Background.textlayer.16x16.kill.MTD objScoreText
-  CALL Msu1.audio.kill.MTD objScoreMsu1
+  CALL Background.textlayer.8x8.kill.MTD objScoreText
 
   ldx irq.buffer.x
   ldy irq.buffer.y
   jsr core.irq.position.set
 
-  NEW Script.CLS.PTR oopCreateNoPtr title_screen
-  rts
+  NEW Script.CLS.PTR oopCreateNoPtr hall_of_fame
+  DIE
 
 

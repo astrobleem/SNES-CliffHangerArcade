@@ -1,7 +1,7 @@
 <chapter name="roof_death01">
 	<timeline>
-		<timestart min="9" second="35" ms="609" frame="17251" />
-		<timeend min="9" second="54" ms="595" frame="17820" />
+		<timestart min="9" second="35" ms="608" frame="17251" />
+		<timeend min="9" second="54" ms="594" frame="17820" />
 	</timeline>
 	<params>
 		<int key="kills_player" value="1" />

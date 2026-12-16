@@ -27,7 +27,6 @@
   CALL Msu1.kill.MTD hashPtr.1
 
   stz.w GLOBAL.sceneRow
-  stz.w GLOBAL.gameMode
 
   NEW Script.CLS.PTR oopCreateNoPtr csno_start_alive
 

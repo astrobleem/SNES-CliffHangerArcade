@@ -6,7 +6,6 @@ Runs on Windows Python (NOT WSL). Calls into WSL only for make and test generati
 
 import base64
 import re
-import shutil
 import struct
 import subprocess
 import zlib
@@ -17,7 +16,7 @@ from paths import PROJECT_ROOT, DISTRIBUTION, windows_to_wsl
 
 PROJECT = PROJECT_ROOT
 SFC_DIR = DISTRIBUTION
-SYM_FILE = PROJECT / "build" / "SuperDragonsLairArcade.sym"
+SYM_FILE = PROJECT / "build" / "CliffHangerArcade.sym"
 MESEN = PROJECT / "mesen" / "Mesen.exe"
 
 mcp = FastMCP("mesen")
@@ -54,7 +53,7 @@ def lookup_symbol(pattern: str) -> str:
         bank, addr, name, full = parsed
         if regex.search(name):
             # ROM addresses (banks $00-$3F) need $C0 prefix for Mesen exec callbacks
-            if bank <= 0x3F:
+            if 0x2000 <= full < 0x400000:
                 mesen_addr = 0xC00000 + full
                 results.append(f"  {name}: ${full:06X} (Mesen: 0x{mesen_addr:06X})")
             else:
@@ -87,7 +86,7 @@ def lookup_symbols(symbols: list[str]) -> str:
     for sym in symbols:
         if sym in sym_map:
             bank, addr, full = sym_map[sym]
-            if bank <= 0x3F:
+            if 0x2000 <= full < 0x400000:
                 mesen_addr = 0xC00000 + full
                 results.append(f"  {sym}: ${full:06X} (Mesen: 0x{mesen_addr:06X})")
             else:
@@ -110,20 +109,20 @@ def build_rom(clean: bool = True) -> str:
     Args:
         clean: If True, runs 'make clean && make'. If False, runs 'make' only.
     """
-    make_cmd = "make clean && make" if clean else "make"
+    make_cmd = "make clean && make -j4" if clean else "make -j4"
     wsl_project = windows_to_wsl(str(PROJECT))
-    wsl_cmd = f'wsl -e bash -c "cd {wsl_project} && {make_cmd}"'
+    wsl_cmd = ['wsl', '--cd', wsl_project, '-e', 'bash', '-c', make_cmd]
 
     try:
         result = subprocess.run(
-            wsl_cmd, shell=True, capture_output=True, text=True, timeout=300
+            wsl_cmd, capture_output=True, text=True, timeout=300
         )
         output = result.stdout + result.stderr
 
         # Check for success indicators
         if result.returncode == 0:
             # Verify ROM exists
-            rom = PROJECT / "build" / "SuperDragonsLairArcade.sfc"
+            rom = PROJECT / "build" / "CliffHangerArcade.sfc"
             if rom.exists():
                 size_kb = rom.stat().st_size // 1024
                 return f"BUILD SUCCESS ({size_kb} KB ROM)\n\n{output[-2000:]}"
@@ -140,38 +139,21 @@ def generate_test(scene: int | None = None, dry_run: bool = False) -> str:
     """Generate Mesen Lua playthrough test scripts via WSL.
 
     Args:
-        scene: Scene number (1-29) to generate, or None for all scenes.
+        scene: Scene number (1-8) to generate, or None for all scenes.
         dry_run: If True, show golden paths without generating Lua files.
     """
-    args = ""
+    wsl_cmd = ['wsl', '--cd', windows_to_wsl(str(PROJECT)), '-e', 'python3',
+               'tools/generate_playthrough_tests.py']
     if scene is not None:
-        args += f" --scene {scene}"
+        wsl_cmd += ['--scene', str(scene)]
     if dry_run:
-        args += " --dry-run"
-
-    wsl_project = windows_to_wsl(str(PROJECT))
-    wsl_cmd = (
-        f'wsl -e bash -c "cd {wsl_project} && '
-        f'python3 tools/generate_playthrough_tests.py{args}"'
-    )
+        wsl_cmd.append('--dry-run')
 
     try:
         result = subprocess.run(
-            wsl_cmd, shell=True, capture_output=True, text=True, timeout=120
+            wsl_cmd, capture_output=True, text=True, timeout=120
         )
         output = result.stdout + result.stderr
-
-        if not dry_run and result.returncode == 0:
-            # Copy generated test scripts to sfc dir
-            copied = []
-            for lua_file in (PROJECT / "build").glob("test_scene_*.lua"):
-                dest = SFC_DIR / lua_file.name
-                shutil.copy2(lua_file, dest)
-                copied.append(lua_file.name)
-
-            if copied:
-                output += f"\n\nCopied {len(copied)} test script(s) to {SFC_DIR}:\n"
-                output += "\n".join(f"  {f}" for f in sorted(copied))
 
         return output[-3000:]
     except subprocess.TimeoutExpired:
@@ -185,7 +167,7 @@ def run_test(script_name: str, timeout: int = 120) -> str:
     """Execute a Mesen testrunner Lua script and return the output.
 
     Args:
-        script_name: Lua script filename (e.g. 'test_scene_02_vestibule.lua').
+        script_name: Lua script filename (e.g. 'test_scene_02_the_getaway.lua').
                      Must exist in the sfc directory.
         timeout: Max seconds to wait for Mesen to finish.
     """
@@ -200,7 +182,7 @@ def run_test(script_name: str, timeout: int = 120) -> str:
     out_file = SFC_DIR / "out.txt"
     cmd = (
         f'cd /d "{SFC_DIR}" && "{MESEN}" --testrunner '
-        f'SuperDragonsLairArcade.sfc {script_name} > out.txt 2>&1'
+        f'CliffHangerArcade.sfc {script_name} > out.txt 2>&1'
     )
 
     try:
@@ -241,7 +223,7 @@ def run_lua_snippet(lua_code: str, timeout: int = 60) -> str:
     out_file = SFC_DIR / "out.txt"
     cmd = (
         f'cd /d "{SFC_DIR}" && "{MESEN}" --testrunner '
-        f'SuperDragonsLairArcade.sfc _mcp_snippet.lua > out.txt 2>&1'
+        f'CliffHangerArcade.sfc _mcp_snippet.lua > out.txt 2>&1'
     )
 
     try:
@@ -422,7 +404,7 @@ def take_screenshot(
     out_file = SFC_DIR / "out.txt"
     cmd = (
         f'cd /d "{SFC_DIR}" && "{MESEN}" --testrunner '
-        f'SuperDragonsLairArcade.sfc _mcp_screenshot.lua > out.txt 2>&1'
+        f'CliffHangerArcade.sfc _mcp_screenshot.lua > out.txt 2>&1'
     )
 
     try:

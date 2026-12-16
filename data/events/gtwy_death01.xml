@@ -1,7 +1,7 @@
 <chapter name="gtwy_death01">
 	<timeline>
-		<timestart min="4" second="30" ms="938" frame="8120" />
-		<timeend min="4" second="40" ms="581" frame="8409" />
+		<timestart min="4" second="30" ms="937" frame="8120" />
+		<timeend min="4" second="40" ms="580" frame="8409" />
 	</timeline>
 	<params>
 		<int key="kills_player" value="1" />

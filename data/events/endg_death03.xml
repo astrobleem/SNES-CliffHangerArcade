@@ -1,7 +1,7 @@
 <chapter name="endg_death03">
 	<timeline>
-		<timestart min="26" second="28" ms="488" frame="47607" />
-		<timeend min="26" second="40" ms="567" frame="47969" />
+		<timestart min="26" second="28" ms="487" frame="47607" />
+		<timeend min="26" second="40" ms="566" frame="47969" />
 	</timeline>
 	<params>
 		<int key="kills_player" value="1" />

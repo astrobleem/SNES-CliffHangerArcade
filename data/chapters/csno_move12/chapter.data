@@ -1,4 +1,5 @@
 csno_move12.events:
-    .dw Event.chapter.CLS.PTR, $0000, $01a0, EventResult.playchapter, csno_death02, 13, 0
-    .dw Event.direction_generic.CLS.PTR, $0000, $0020, EventResult.playchapter, scene_router, JOY_BUTTON_A, 0
+    .dw Event.chapter.CLS.PTR, $0000, $01a0, EventResult.playchapter, csno_death02, 13, 1
+    .dw Event.checkpoint.CLS.PTR, $0000, $0000, EventResult.none, csno_move07, 0, 0
+    .dw Event.direction_generic.CLS.PTR, $0000, $0020, EventResult.playchapter, scene_router, JOY_BUTTON_A, 33536
     .dw 0

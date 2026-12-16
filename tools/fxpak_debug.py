@@ -32,7 +32,7 @@ def snes_to_usb(snes_addr):
     raise ValueError(f"Cannot map SNES address ${snes_addr:06X}")
 
 # ============================================================================
-# Key WRAM addresses — UPDATE THESE from build/SuperDragonsLairArcade.sym
+# Key WRAM addresses — UPDATE THESE from build/CliffHangerArcade.sym
 # after every build that changes RAMSECTIONs!
 # ============================================================================
 ADDR = {
@@ -286,7 +286,7 @@ def load_class_names():
     """Load OBJID mappings from sym file."""
     names = {}
     try:
-        with open('build/SuperDragonsLairArcade.sym', 'r') as f:
+        with open('build/CliffHangerArcade.sym', 'r') as f:
             for line in f:
                 line = line.strip()
                 if 'OBJID.' in line:
@@ -306,7 +306,7 @@ def load_class_names():
 def load_kernel_zp():
     """Load the kernel ZP base address from sym file (label 'ZP')."""
     try:
-        with open('build/SuperDragonsLairArcade.sym', 'r') as f:
+        with open('build/CliffHangerArcade.sym', 'r') as f:
             for line in f:
                 parts = line.strip().split()
                 if len(parts) >= 2 and parts[1] == 'ZP':
@@ -322,7 +322,7 @@ def load_sym_addresses():
     """Load ROM symbol addresses for method/function lookup."""
     syms = {}
     try:
-        with open('build/SuperDragonsLairArcade.sym', 'r') as f:
+        with open('build/CliffHangerArcade.sym', 'r') as f:
             for line in f:
                 line = line.strip()
                 if not line or line.startswith(';') or line.startswith('['):
@@ -346,7 +346,7 @@ def load_method_names():
     """Load method name mappings (classname.methodname.MTD) from sym file."""
     methods = {}  # {class_name: {method_id: method_name}}
     try:
-        with open('build/SuperDragonsLairArcade.sym', 'r') as f:
+        with open('build/CliffHangerArcade.sym', 'r') as f:
             for line in f:
                 line = line.strip()
                 if '.MTD' in line:
@@ -451,7 +451,7 @@ async def main():
                 print(f"\n  *** {'BRK' if (exc_err & 0xFF) == 13 else 'COP'} CRASH LOCATION (from excArgs) ***")
                 print(f"  BRK/COP instruction at: ${brk_pbr:02X}:{brk_pc:04X}")
                 print(f"  BRK P register: ${brk_p:02X} = {format_p_register(brk_p)}")
-                print(f"  (Look up ${brk_pc:04X} in build/SuperDragonsLairArcade.sym)")
+                print(f"  (Look up ${brk_pc:04X} in build/CliffHangerArcade.sym)")
 
                 # Also read dedicated crash diagnostics (saved by enhanced BRK handler)
                 crash_data = await read_memory(ws, ADDR['crashSP'], 16)
@@ -509,7 +509,7 @@ async def main():
                 else:
                     print(f"  tmp as method addr:   $0000 (null — possibly cleared WRAM)")
 
-                print(f"  (Look up ${crash_pc_actual:04X} in build/SuperDragonsLairArcade.sym)")
+                print(f"  (Look up ${crash_pc_actual:04X} in build/CliffHangerArcade.sym)")
 
             # For E_ObjStackCorrupted: show fingerprint mismatch diagnostics
             if (exc_err & 0xFF) == 59:  # E_ObjStackCorrupted
@@ -712,7 +712,7 @@ async def main():
             scene_data = await read_memory(ws, ADDR['sceneRow'], 4)
             scene_row = struct.unpack_from('<H', scene_data, 0)[0]
             game_mode = struct.unpack_from('<H', scene_data, 2)[0]
-            mode_names = {0: 'Arcade', 1: 'Boss Rush', 2: 'Oops All Traps'}
+            mode_names = {0: 'Arcade', 1: 'Title Demo'}
             print(f"  sceneRow = {scene_row}")
             print(f"  gameMode = {game_mode} ({mode_names.get(game_mode, '???')})")
 

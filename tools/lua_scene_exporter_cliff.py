@@ -14,18 +14,24 @@ Usage:
 
 import argparse
 import logging
-import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 logging.basicConfig(level=logging.INFO, format='%(message)s')
 
 # ============ Constants ============
 
 # Cliff Hanger laserdisc runs at 29.97 fps (NTSC)
-FRAMERATE = 29.97
+FRAMERATE = 30000 / 1001
+
+# Hardware masks from src/definition/snes.registers. The low bits of the event's
+# last argument are display flags, so only the six game inputs belong here.
+INPUT_MASK = {
+    'hands': 0x0080, 'feet': 0x8000,
+    'left': 0x0200, 'right': 0x0100, 'up': 0x0800, 'down': 0x0400,
+}
 
 # Scene name abbreviations (max 4 chars for wla-dx path length limits)
 SCENE_ABBREVS = {
@@ -38,6 +44,8 @@ SCENE_ABBREVS = {
     'finale_ii': 'fn2',
     'ending': 'endg',
 }
+
+SCENE_PREFIXES = {scene: prefix + '_' for scene, prefix in SCENE_ABBREVS.items()}
 
 # Human-readable scene name -> normalized name mapping
 SCENE_NAME_NORMALIZE = {
@@ -251,7 +259,7 @@ def _parse_scene_table(text: str) -> Optional[Dict[str, Any]]:
 
     # Extract numeric fields
     for field in ('start_frame', 'end_frame', 'dunno1_frame', 'dunno2_frame'):
-        m = re.search(rf'{field}\s*=\s*(\d+)', text)
+        m = re.search(rf'\b{field}\s*=\s*(\d+)', text)
         if m:
             scene[field] = int(m.group(1))
         else:
@@ -329,7 +337,7 @@ def _parse_move_table(text: str) -> Dict[str, Any]:
     # Extract numeric fields
     for field in ('start_frame', 'end_frame', 'death_start_frame',
                   'death_end_frame', 'restart_move'):
-        m = re.search(rf'{field}\s*=\s*(\d+)', text)
+        m = re.search(rf'\b{field}\s*=\s*(\d+)', text)
         move[field] = int(m.group(1)) if m else 0
 
     # Extract correct_moves array
@@ -343,7 +351,7 @@ def _parse_move_table(text: str) -> Dict[str, Any]:
 
 def _parse_string_array(text: str, field_name: str) -> List[str]:
     """Parse a Lua string array like { "hands", "feet" }."""
-    m = re.search(rf'{field_name}\s*=\s*\{{([^}}]*)\}}', text)
+    m = re.search(rf'\b{field_name}\s*=\s*\{{([^}}]*)\}}', text)
     if not m:
         return []
     content = m.group(1).strip()
@@ -407,167 +415,106 @@ def get_death_chapter_name(all_deaths: Dict[str, Dict[str, Any]],
     return info['chapter_name'] if info else None
 
 
-# ============ Checkpoint Detection ============
-
-def find_checkpoint_moves(moves: List[Dict[str, Any]]) -> set:
-    """Find which move indices (1-indexed) are referenced by restart_move fields.
-
-    These are the moves where checkpoints should be placed.
-    """
-    checkpoint_indices = set()
-    for move in moves:
-        rm = move.get('restart_move', 0)
-        if rm > 0:
-            checkpoint_indices.add(rm)
-    return checkpoint_indices
-
-
 # ============ XML Generation ============
 
-def generate_move_xml(scene_name: str, scene: Dict[str, Any],
-                      move_index: int, move: Dict[str, Any],
-                      moves: List[Dict[str, Any]],
-                      all_deaths: Dict[str, Dict[str, Any]],
-                      checkpoint_moves: set,
-                      scene_index: int, total_scenes: int) -> str:
-    """Generate XML for a single gameplay/cutscene move chapter.
+def chapter_boundaries(scene: Dict[str, Any]) -> List[int]:
+    """Partition one continuous LD scene into end-exclusive move chapters.
 
-    Args:
-        scene_name: Normalized scene name (e.g. 'casino_heist')
-        scene: Full scene dict
-        move_index: 1-indexed move number
-        move: The move dict
-        moves: All moves in this scene
-        all_deaths: Death chapter lookup table
-        checkpoint_moves: Set of move indices that are checkpoint targets
-        scene_index: 1-indexed scene number (for scene routing)
-        total_scenes: Total number of scenes
+    tick_game only activates the next move when the previous one expires,
+    even when their declared input windows overlap. Never cut that previous
+    window short. An empty marker swallowed by an overlap is a routing node.
     """
+    moves = scene['moves']
+    start = scene['start_frame']
+    # Scene entry and restart_move=1 seek to different frames in the casino.
+    # Keep that lead-in on start_alive so a retry skips it. Elsewhere the
+    # first move is a dummy marker (Finale II even points to the prior scene).
+    if any(m['correct_moves'] and m['restart_move'] == 1 for m in moves):
+        start = max(start, moves[0]['start_frame'])
+
+    boundaries = [start]
+    for previous, current in zip(moves, moves[1:]):
+        boundaries.append(max(boundaries[-1], previous['end_frame'], current['start_frame']))
+    if boundaries[-1] > scene['end_frame']:
+        raise ValueError(f"Move outside scene {scene['scene_name']}")
+    boundaries.append(scene['end_frame'])
+    return boundaries
+
+
+def frame_attrs(frame: int) -> str:
+    return ms_to_attrs(frame_to_ms(frame), frame)
+
+
+def generate_move_xml(scene_name: str, scene: Dict[str, Any], move_index: int,
+                      boundaries: List[int], all_deaths: Dict[str, Dict[str, Any]]) -> str:
+    """Export the input choices, failure path and restart for one Lua move."""
+    moves = scene['moves']
+    move = moves[move_index - 1]
     chapter_name = make_move_chapter_name(scene_name, move_index)
-    is_cutscene = len(move['correct_moves']) == 0
-    has_input = not is_cutscene
+    start, end = boundaries[move_index - 1:move_index + 1]
+    next_chapter = (make_move_chapter_name(scene_name, move_index + 1)
+                    if move_index < len(moves) else 'scene_router')
+    success = f'<playchapter name="{next_chapter}" />'
+    default = success
+    lines = [
+        f'<chapter name="{chapter_name}">',
+        '\t<timeline>',
+        f'\t\t<timestart {frame_attrs(start)} />',
+        f'\t\t<timeend {frame_attrs(end)} />',
+        '\t</timeline>',
+        '\t<params />',
+        '\t<macros />',
+        '\t<events>',
+    ]
 
-    # Chapter timeline: from this move's start_frame to the next move's start_frame
-    # (or scene end_frame for the last move)
-    chapter_start_frame = move['start_frame']
+    correct = move['correct_moves']
+    wrong = set(move['incorrect_moves'])
+    if wrong.intersection(correct) or (wrong and not correct):
+        raise ValueError(f'Inconsistent choices in {chapter_name}')
+    if correct:
+        deadline = move['end_frame']
+        if not (move['start_frame'] <= start < deadline <= end):
+            raise ValueError(f'Invalid input window in {chapter_name}')
+        if not 1 <= move['restart_move'] <= len(moves):
+            raise ValueError(f'Invalid restart_move in {chapter_name}')
+        restart = make_move_chapter_name(scene_name, move['restart_move'])
+        death = get_death_chapter_name(all_deaths, scene_name, move['death_start_frame'],
+                                       move['death_end_frame'])
+        if not death:
+            raise ValueError(f'Missing failure clip in {chapter_name}')
+        default = f'<playchapter name="{death}" />'
+        lines.extend([
+            '\t\t<event type="checkpoint">',
+            '\t\t\t<timeline>',
+            f'\t\t\t\t<timestart {frame_attrs(start)} />',
+            '\t\t\t</timeline>',
+            f'\t\t\t<result><none name="{restart}" /></result>',
+            '\t\t</event>',
+        ])
 
-    if move_index < len(moves):
-        # Next move exists
-        next_move = moves[move_index]  # move_index is 1-indexed, so moves[move_index] is the next
-        chapter_end_frame = next_move['start_frame']
-    else:
-        # Last move in scene
-        chapter_end_frame = scene['end_frame']
+        # Only enumerated wrong inputs cause immediate death. Other buttons
+        # are neutral. Emit every allowed alternative in Lua order.
+        wrong_mask = sum(INPUT_MASK[button] for button in wrong)
+        for button in correct:
+            if button not in INPUT_MASK:
+                raise ValueError(f'Unknown input {button} in {chapter_name}')
+            input_type = 'action' if button == 'hands' else button
+            automacro = input_type if input_type in ('action', 'feet') else 'direction'
+            lines.extend([
+                f'\t\t<event type="direction" automacro="{automacro}">',
+                '\t\t\t<timeline>',
+                f'\t\t\t\t<timestart {frame_attrs(start)} />',
+                f'\t\t\t\t<timeend {frame_attrs(deadline)} />',
+                '\t\t\t</timeline>',
+                '\t\t\t<params>',
+                f'\t\t\t\t<str key="type" value="{input_type}" />',
+                f'\t\t\t\t<int key="wrong_mask" value="{wrong_mask}" />',
+                '\t\t\t</params>',
+                f'\t\t\t<result>{success}</result>',
+                '\t\t</event>',
+            ])
 
-    # Ensure end > start
-    if chapter_end_frame <= chapter_start_frame:
-        chapter_end_frame = chapter_start_frame + 1
-
-    chapter_start_ms = frame_to_ms(chapter_start_frame)
-    chapter_end_ms = frame_to_ms(chapter_end_frame)
-
-    # Build XML
-    lines: List[str] = []
-    lines.append(f'<chapter name="{chapter_name}">')
-    lines.append(f'\t<timeline>')
-    lines.append(f'\t\t<timestart {ms_to_attrs(chapter_start_ms, chapter_start_frame)} />')
-    lines.append(f'\t\t<timeend {ms_to_attrs(chapter_end_ms, chapter_end_frame)} />')
-    lines.append(f'\t</timeline>')
-    lines.append(f'\t<params />')
-    lines.append(f'\t<macros />')
-    lines.append(f'\t<events>')
-
-    # Checkpoint event if this move is a restart target
-    if move_index in checkpoint_moves:
-        lines.append(f'\t\t<event type="checkpoint">')
-        lines.append(f'\t\t\t<timeline>')
-        lines.append(f'\t\t\t\t<timestart {ms_to_attrs(chapter_start_ms)} />')
-        lines.append(f'\t\t\t</timeline>')
-        lines.append(f'\t\t</event>')
-
-    # Direction event for input moves
-    if has_input:
-        # Use the first correct move as the primary input type
-        primary_input = move['correct_moves'][0]
-
-        # Map input types for the XML
-        # "hands" -> "action" (maps to JOY_BUTTON_A in xmlsceneparser)
-        # "feet" -> "feet" (maps to JOY_BUTTON_B in xmlsceneparser -- needs adding)
-        # "left", "right", "up", "down" -> as-is
-        input_type = primary_input
-        if primary_input == 'hands':
-            input_type = 'action'
-        # "feet" stays as "feet", "left"/"right"/"up"/"down" stay as-is
-
-        # Event timing: from move's start_frame to end_frame (the input window)
-        event_start_frame = move['start_frame']
-        event_end_frame = move['end_frame']
-
-        # Convert to ms
-        event_start_ms = frame_to_ms(event_start_frame)
-        event_end_ms = frame_to_ms(event_end_frame)
-
-        # Determine automacro
-        if input_type in ('left', 'right', 'up', 'down'):
-            automacro = 'direction'
-        elif input_type == 'action':
-            automacro = 'action'
-        elif input_type == 'feet':
-            automacro = 'feet'
-        else:
-            automacro = 'direction'
-
-        # Success result: advance to next move chapter
-        if move_index < len(moves):
-            next_chapter = make_move_chapter_name(scene_name, move_index + 1)
-            success_result = f'<playchapter name="{next_chapter}" />'
-        else:
-            # Last move in scene -- success advances to scene_router
-            if scene_index < total_scenes:
-                success_result = '<playchapter name="scene_router" />'
-            else:
-                # Last scene (ending) -- go to title screen or score entry
-                success_result = '<playchapter name="title_screen" />'
-
-        lines.append(f'\t\t<event type="direction" automacro="{automacro}">')
-        lines.append(f'\t\t\t<timeline>')
-        lines.append(f'\t\t\t\t<timestart {ms_to_attrs(event_start_ms, event_start_frame)} />')
-        lines.append(f'\t\t\t\t<timeend {ms_to_attrs(event_end_ms, event_end_frame)} />')
-        lines.append(f'\t\t\t</timeline>')
-        lines.append(f'\t\t\t<params>')
-        lines.append(f'\t\t\t\t<str key="type" value="{input_type}" />')
-        lines.append(f'\t\t\t</params>')
-        lines.append(f'\t\t\t<result>{success_result}</result>')
-        lines.append(f'\t\t</event>')
-
-    lines.append(f'\t</events>')
-
-    # Chapter-level default result (what happens on timeout or wrong input)
-    if is_cutscene:
-        # Cutscene: auto-advance to next move
-        if move_index < len(moves):
-            next_chapter = make_move_chapter_name(scene_name, move_index + 1)
-            lines.append(f'\t<result><playchapter name="{next_chapter}" /></result>')
-        else:
-            # Last move in scene
-            if scene_index < total_scenes:
-                lines.append(f'\t<result><playchapter name="scene_router" /></result>')
-            else:
-                lines.append(f'\t<result><playchapter name="title_screen" /></result>')
-    else:
-        # Input move: timeout/wrong input -> death or lastcheckpoint
-        dsf = move.get('death_start_frame', 0)
-        def_ = move.get('death_end_frame', 0)
-        if dsf > 0 and def_ > 0:
-            death_chapter = get_death_chapter_name(all_deaths, scene_name, dsf, def_)
-            if death_chapter:
-                lines.append(f'\t<result><playchapter name="{death_chapter}" /></result>')
-            else:
-                lines.append(f'\t<result><lastcheckpoint /></result>')
-        else:
-            lines.append(f'\t<result><lastcheckpoint /></result>')
-
-    lines.append(f'</chapter>')
+    lines.extend(['\t</events>', f'\t<result>{default}</result>', '</chapter>'])
     return '\n'.join(lines) + '\n'
 
 
@@ -600,25 +547,25 @@ def generate_death_xml(death_info: Dict[str, Any]) -> str:
     return '\n'.join(lines) + '\n'
 
 
-def generate_start_alive_xml(scene_name: str, first_move_chapter: str) -> str:
-    """Generate XML for a start_alive routing node.
-
-    This is a zero-duration chapter that immediately creates the first move chapter.
-    """
+def generate_start_alive_xml(scene_name: str, first_move_chapter: str,
+                             start: int, end: int) -> str:
+    """Route to the first move, playing a separate lead-in only if needed."""
+    start_attrs = frame_attrs(start) if end > start else ms_to_attrs(0)
+    end_attrs = frame_attrs(end) if end > start else ms_to_attrs(0)
     chapter_name = make_start_alive_name(scene_name)
 
     lines: List[str] = []
     lines.append(f'<chapter name="{chapter_name}">')
     lines.append(f'\t<timeline>')
-    lines.append(f'\t\t<timestart {ms_to_attrs(0)} />')
-    lines.append(f'\t\t<timeend {ms_to_attrs(0)} />')
+    lines.append(f'\t\t<timestart {start_attrs} />')
+    lines.append(f'\t\t<timeend {end_attrs} />')
     lines.append(f'\t</timeline>')
     lines.append(f'\t<params />')
     lines.append(f'\t<macros />')
     lines.append(f'\t<events>')
     lines.append(f'\t\t<event type="start_alive">')
     lines.append(f'\t\t\t<timeline>')
-    lines.append(f'\t\t\t\t<timestart {ms_to_attrs(0)} />')
+    lines.append(f'\t\t\t\t<timestart {start_attrs} />')
     lines.append(f'\t\t\t</timeline>')
     lines.append(f'\t\t</event>')
     lines.append(f'\t</events>')
@@ -675,7 +622,7 @@ def main() -> None:
     total_start_alive = 0
     generated_files: List[str] = []
 
-    for scene_index, scene in enumerate(scenes, start=1):
+    for scene in scenes:
         scene_display = scene['scene_name']
         scene_name = normalize_scene_name(scene_display)
         moves = scene.get('moves', [])
@@ -684,12 +631,12 @@ def main() -> None:
             logging.warning(f'Scene {scene_display} has no moves, skipping')
             continue
 
-        # Find checkpoint moves for this scene
-        checkpoint_moves = find_checkpoint_moves(moves)
+        boundaries = chapter_boundaries(scene)
 
         # Generate start_alive chapter
         first_move_chapter = make_move_chapter_name(scene_name, 1)
-        start_alive_xml = generate_start_alive_xml(scene_name, first_move_chapter)
+        start_alive_xml = generate_start_alive_xml(
+            scene_name, first_move_chapter, scene['start_frame'], boundaries[0])
         start_alive_name = make_start_alive_name(scene_name)
         xml_path = outfolder / f'{start_alive_name}.xml'
         xml_path.write_text(start_alive_xml, encoding='utf-8')
@@ -701,11 +648,7 @@ def main() -> None:
         for move_idx, move in enumerate(moves, start=1):
             is_cutscene = len(move['correct_moves']) == 0
 
-            move_xml = generate_move_xml(
-                scene_name, scene, move_idx, move, moves,
-                all_deaths, checkpoint_moves,
-                scene_index, total_scenes
-            )
+            move_xml = generate_move_xml(scene_name, scene, move_idx, boundaries, all_deaths)
 
             chapter_name = make_move_chapter_name(scene_name, move_idx)
             xml_path = outfolder / f'{chapter_name}.xml'

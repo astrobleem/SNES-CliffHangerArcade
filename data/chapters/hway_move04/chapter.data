@@ -1,4 +1,5 @@
 hway_move04.events:
-    .dw Event.chapter.CLS.PTR, $0000, $0025, EventResult.playchapter, hway_death01, 175, 0
-    .dw Event.direction_generic.CLS.PTR, $0000, $0010, EventResult.playchapter, hway_move05, JOY_BUTTON_A, 0
+    .dw Event.chapter.CLS.PTR, $0000, $0020, EventResult.playchapter, hway_death01, 175, 1
+    .dw Event.checkpoint.CLS.PTR, $0000, $0000, EventResult.none, hway_move02, 0, 0
+    .dw Event.direction_generic.CLS.PTR, $0000, $000b, EventResult.playchapter, hway_move05, JOY_BUTTON_A, 3840
     .dw 0

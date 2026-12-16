@@ -4,21 +4,23 @@
 .include "src/object/player/player.h"
 .section "player"
 
-  /**
-  *
-  */
+  ; Scores use thousands of points, matching the SRAM records and text layer.
   METHOD init
+  rep #$31
+  stz.b this.score
+
+  ; A continue restores all six attempts and keeps the earned score.
+  METHOD refillLives
   sep #$20
   lda.b #PLAYER.LIFES.DEFAULT
   sta.b this.lifes
   rep #$31
-  stz.b this.score
   rts
 
   /**
   * add points to score
   *
-  * @param a <int, 16bit>	amount of points to add
+  * @param a <int, 16bit> thousands of points to add
   */
   METHOD addToScore
   rep #$31
@@ -53,7 +55,7 @@
   rts
 
   /**
-  * get current amount of lifes
+  * get remaining lives, including the current attempt
   *
   */
   METHOD getLifeCount
@@ -72,24 +74,19 @@
   METHOD loseLife
   sep #$20
   lda this.lifes
-  bne +
-	sec
-	rts
-
-+ dec this.lifes
+  beq _gameOver
+  dec this.lifes
+  beq _gameOver
   clc
+  rts
+_gameOver:
+  sec
   rts
 
   METHOD reset
   jsr _init
   rts
 
-  METHOD setLifeCount
-  sep #$20
-  sta.b this.lifes
-  rep #$31
-  rts
-
-  CLASS Player getScore getName getLifeCount addToScore loseLife reset setLifeCount
+  CLASS Player getScore getName getLifeCount addToScore loseLife reset refillLives
 .ends
 	

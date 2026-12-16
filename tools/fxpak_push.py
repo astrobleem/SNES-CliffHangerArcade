@@ -14,8 +14,8 @@ except ImportError:
 from paths import DISTRIBUTION, wsl_to_windows
 
 WS_URL = "ws://localhost:23074"
-ROM_PATH = wsl_to_windows(str(DISTRIBUTION / "SuperDragonsLairArcade.sfc"))
-FXPAK_ROM_PATH = "/SuperDragonsLair/SuperDragonsLairArcade.sfc"
+ROM_PATH = wsl_to_windows(str(DISTRIBUTION / "CliffHangerArcade.sfc"))
+FXPAK_ROM_PATH = "/CliffHangerArcade/CliffHangerArcade.sfc"
 
 async def main():
     print(f"Connecting to QUsb2Snes at {WS_URL}...")

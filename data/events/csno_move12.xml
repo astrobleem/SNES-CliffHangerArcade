@@ -6,6 +6,12 @@
 	<params />
 	<macros />
 	<events>
+		<event type="checkpoint">
+			<timeline>
+				<timestart min="1" second="28" ms="88" frame="2640" />
+			</timeline>
+			<result><none name="csno_move07" /></result>
+		</event>
 		<event type="direction" automacro="action">
 			<timeline>
 				<timestart min="1" second="28" ms="88" frame="2640" />
@@ -13,6 +19,7 @@
 			</timeline>
 			<params>
 				<str key="type" value="action" />
+				<int key="wrong_mask" value="33536" />
 			</params>
 			<result><playchapter name="scene_router" /></result>
 		</event>

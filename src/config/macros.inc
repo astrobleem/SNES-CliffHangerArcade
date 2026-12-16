@@ -1293,7 +1293,11 @@ sta.w ((\@*2)~$ff)&$ff,x
 	.fail
   .endif
 
-  .define __\1
+  ; A file can define several classes. Only the local method label
+  ; needs to be emitted again if its presence marker already exists.
+  .ifndef __\1
+    .define __\1
+  .endif
   _\1:
 
 .endm

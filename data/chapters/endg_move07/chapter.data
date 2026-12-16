@@ -1,4 +1,5 @@
 endg_move07.events:
-    .dw Event.chapter.CLS.PTR, $0000, $001a, EventResult.playchapter, endg_death02, 40, 0
-    .dw Event.direction_generic.CLS.PTR, $0000, $0018, EventResult.playchapter, endg_move08, JOY_DIR_UP, 0
+    .dw Event.chapter.CLS.PTR, $0000, $001b, EventResult.playchapter, endg_death02, 40, 1
+    .dw Event.checkpoint.CLS.PTR, $0000, $0000, EventResult.none, endg_move06, 0, 0
+    .dw Event.direction_generic.CLS.PTR, $0000, $0018, EventResult.playchapter, endg_move08, JOY_DIR_UP, 32896
     .dw 0

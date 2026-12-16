@@ -1,4 +1,5 @@
 endg_move50.events:
-    .dw Event.chapter.CLS.PTR, $0000, $03bc, EventResult.playchapter, endg_death05, 83, 0
-    .dw Event.direction_generic.CLS.PTR, $0000, $0018, EventResult.playchapter, title_screen, JOY_BUTTON_A, 0
+    .dw Event.chapter.CLS.PTR, $0000, $03bc, EventResult.playchapter, endg_death05, 83, 1
+    .dw Event.checkpoint.CLS.PTR, $0000, $0000, EventResult.none, endg_move45, 0, 0
+    .dw Event.direction_generic.CLS.PTR, $0000, $0018, EventResult.playchapter, scene_router, JOY_BUTTON_A, 3840
     .dw 0

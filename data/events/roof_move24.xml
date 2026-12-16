@@ -1,7 +1,7 @@
 <chapter name="roof_move24">
 	<timeline>
-		<timestart min="8" second="45" ms="526" frame="15750" />
-		<timeend min="8" second="49" ms="997" frame="15884" />
+		<timestart min="8" second="45" ms="525" frame="15750" />
+		<timeend min="8" second="49" ms="996" frame="15884" />
 	</timeline>
 	<params />
 	<macros />

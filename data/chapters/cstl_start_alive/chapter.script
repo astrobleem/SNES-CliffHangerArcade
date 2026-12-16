@@ -6,4 +6,11 @@
     .dw cstl_start_alive.events
     .db :cstl_start_alive.events
 
+    sep #$20
+    lda #5
+    sta.w GLOBAL.currentScene
+    rep #$20
+    lda #5
+    sta.w GLOBAL.sceneRow
+
     DIE

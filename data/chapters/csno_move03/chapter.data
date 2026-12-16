@@ -1,4 +1,5 @@
 csno_move03.events:
-    .dw Event.chapter.CLS.PTR, $0000, $0068, EventResult.playchapter, csno_death01, 4, 0
-    .dw Event.direction_generic.CLS.PTR, $0000, $0028, EventResult.playchapter, csno_move04, JOY_BUTTON_B, 0
+    .dw Event.chapter.CLS.PTR, $0000, $0068, EventResult.playchapter, csno_death01, 4, 1
+    .dw Event.checkpoint.CLS.PTR, $0000, $0000, EventResult.none, csno_move02, 0, 0
+    .dw Event.direction_generic.CLS.PTR, $0000, $0028, EventResult.playchapter, csno_move04, JOY_BUTTON_B, 128
     .dw 0

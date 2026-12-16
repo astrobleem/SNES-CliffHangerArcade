@@ -1,18 +1,25 @@
 <chapter name="fnle_move09">
 	<timeline>
-		<timestart min="17" second="8" ms="829" frame="30834" />
-		<timeend min="17" second="10" ms="697" frame="30890" />
+		<timestart min="17" second="8" ms="828" frame="30834" />
+		<timeend min="17" second="10" ms="696" frame="30890" />
 	</timeline>
 	<params />
 	<macros />
 	<events>
+		<event type="checkpoint">
+			<timeline>
+				<timestart min="17" second="8" ms="828" frame="30834" />
+			</timeline>
+			<result><none name="fnle_move07" /></result>
+		</event>
 		<event type="direction" automacro="direction">
 			<timeline>
-				<timestart min="17" second="8" ms="829" frame="30834" />
-				<timeend min="17" second="9" ms="830" frame="30864" />
+				<timestart min="17" second="8" ms="828" frame="30834" />
+				<timeend min="17" second="9" ms="829" frame="30864" />
 			</timeline>
 			<params>
 				<str key="type" value="left" />
+				<int key="wrong_mask" value="32896" />
 			</params>
 			<result><playchapter name="fnle_move10" /></result>
 		</event>

@@ -1,7 +1,7 @@
 <chapter name="fn2_move19">
 	<timeline>
-		<timestart min="19" second="15" ms="155" frame="34620" />
-		<timeend min="19" second="28" ms="235" frame="35012" />
+		<timestart min="19" second="15" ms="154" frame="34620" />
+		<timeend min="19" second="28" ms="234" frame="35012" />
 	</timeline>
 	<params />
 	<macros />

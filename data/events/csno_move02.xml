@@ -8,8 +8,9 @@
 	<events>
 		<event type="checkpoint">
 			<timeline>
-				<timestart min="1" second="4" ms="331" />
+				<timestart min="1" second="4" ms="331" frame="1928" />
 			</timeline>
+			<result><none name="csno_move01" /></result>
 		</event>
 		<event type="direction" automacro="feet">
 			<timeline>
@@ -18,6 +19,7 @@
 			</timeline>
 			<params>
 				<str key="type" value="feet" />
+				<int key="wrong_mask" value="128" />
 			</params>
 			<result><playchapter name="csno_move03" /></result>
 		</event>

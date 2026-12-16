@@ -2,8 +2,8 @@
 
 .struct vars
   transitionId dw
-  branchImmediate db
-  hasTriggered db
+  branchImmediate dw
+  hasTriggered dw
 .endst
 
 .define ROOM_TRANSITION_TYPE.enter_room 0

@@ -1,9 +1,9 @@
   SCRIPT losers
   .def objLosersBg hashPtr.1
   .def objLosersSpc hashPtr.2
-  .def konami.step this._tmp
-  .def hold.timer this._tmp+2
-  .def konami.done this._tmp+4
+  .def konami.step this._tmp+4
+  .def hold.timer this._tmp+6
+  .def konami.done this._tmp+8
 
   lda.w #OBJECT.PROPERTIES.isChapter
   jsr abstract.Iterator.setProperties

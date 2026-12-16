@@ -2,6 +2,15 @@
 .ACCU 16
 .INDEX 16
 
+  ; Only successful scene exits enter the router, including the ending.
+  ; As in game.lua, award 10,000 points in addition to the final prompt.
+  lda.w GLOBAL.gameMode
+  bne +
+  NEW Player.CLS.PTR objPlayer
+  lda #10
+  CALL Player.addToScore.MTD objPlayer
++
+
   ;--- Full cleanup between scenes (matches level1 entry script) ---
   ;Save HDMA channel state before reset (VideoMask must survive scene transitions)
   sep #$20
@@ -34,6 +43,14 @@
   sta.w GLOBAL.HDMA.CHANNEL.ENABLE
   rep #$31
 
+  ; The demo finishes after Casino Heist. Keep its score out of SRAM.
+  lda.w GLOBAL.gameMode
+  beq _scene_router.arcade
+    stz.w GLOBAL.gameMode
+    NEW Script.CLS.PTR oopCreateNoPtr hall_of_fame
+    DIE
+
+_scene_router.arcade:
   ;--- Linear 8-scene progression (Cliff Hanger) ---
   lda.w GLOBAL.sceneRow
   cmp #8

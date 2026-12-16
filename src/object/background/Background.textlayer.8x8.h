@@ -3,6 +3,7 @@
 
 .struct vars
   bg db
+  fontPalette dw
 .endst
 		 
 ;zp-vars

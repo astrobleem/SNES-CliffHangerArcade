@@ -1,4 +1,5 @@
 gtwy_move03.events:
-    .dw Event.chapter.CLS.PTR, $0000, $0035, EventResult.playchapter, gtwy_death01, 143, 0
-    .dw Event.direction_generic.CLS.PTR, $0000, $0020, EventResult.playchapter, gtwy_move04, JOY_BUTTON_A, 0
+    .dw Event.chapter.CLS.PTR, $0000, $002d, EventResult.playchapter, gtwy_death01, 143, 1
+    .dw Event.checkpoint.CLS.PTR, $0000, $0000, EventResult.none, gtwy_move02, 0, 0
+    .dw Event.direction_generic.CLS.PTR, $0000, $0018, EventResult.playchapter, gtwy_move04, JOY_BUTTON_A, 3328
     .dw 0

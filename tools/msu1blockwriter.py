@@ -8,9 +8,12 @@ __version__ = "0.1"
 Package multiple animation chapters and their audio into a single MSU-1 data file.
 """
 
+import json
 import logging
 import os
 import sys
+import shutil
+from pathlib import Path
 
 from userOptions import Options
 
@@ -35,6 +38,7 @@ def main():
             'infilebase': {'value': '', 'type': 'str'},
             'outfile': {'value': '', 'type': 'str'},
             'title': {'value': '', 'type': 'str'},
+            'copyaudio': {'value': 1, 'type': 'int', 'max': 1, 'min': 0},
             'fps': {'value': 24, 'type': 'int', 'max': 60, 'min': 1},
         },
     )
@@ -43,16 +47,18 @@ def main():
         logging.error('Chapter base-folder "%s" is nonexistant.' % options.get('infilebase'))
         sys.exit(1)
 
-    chapters = sorted(
-        [ch for ch in [Chapter(chapterDir, options) for root, dirs, _ in os.walk(options.get('infilebase')) for chapterDir in dirs] if ch.frames],
-        key=lambda chapter: chapter.id,
-    )
-
+    # Retain script-only IDs at the end of the table as well as gaps in it.
+    # This matters when the last entry is the Rooftops start-alive route.
+    base = Path(options.get('infilebase'))
+    all_chapters = sorted((Chapter(path.name, options) for path in base.iterdir()
+                           if path.is_dir()), key=lambda chapter: chapter.id)
+    chapters = [chapter for chapter in all_chapters if chapter.frames]
     if not chapters:
-        logging.error('No chapter folders are present inside specified chapter base folder %s.' % options.get('infilebase'))
-        sys.exit(1)
-
-    maxChapterId = max(ch.id for ch in chapters)
+        sys.exit(f'No video frames found in {base}.')
+    ids = [chapter.id for chapter in all_chapters]
+    if min(ids) < 0 or len(ids) != len(set(ids)):
+        sys.exit('Chapter IDs must be distinct non-negative integers.')
+    maxChapterId = max(ids)
     if maxChapterId + 1 > MAX_CHAPTERS:
         logging.error('Too many chapters, maximum of %s are allowed, %s are present (max id %s).' % (MAX_CHAPTERS, len(chapters), maxChapterId))
         sys.exit(1)
@@ -74,7 +80,7 @@ def main():
     outFile.write(bytes((options.get('fps'),)))
 
     # chapter count as 2 bytes (little-endian), for >255 chapter support
-    totalChapters = max(ch.id for ch in chapters) + 1 if chapters else 0
+    totalChapters = maxChapterId + 1
     outFile.write(bytes((totalChapters & 0xff,)))
     outFile.write(bytes(((totalChapters >> 8) & 0xff,)))
 
@@ -131,11 +137,9 @@ def main():
             writePointer(outFile, pointer)
             pointer += FRAME_SIZE + frame.length
 
-        chapterAudioFileName = "%s-%d.pcm" % (os.path.splitext(options.get('outfile'))[0], chapter.id)
-        logging.debug('Now writing audio file %s of scene %02d (%s).' % (chapterAudioFileName, chapter.id, chapter.name))
-        audioOutFile = getOutFile(chapterAudioFileName)
-        for byte in chapter.audio:
-            audioOutFile.write(byte if isinstance(byte, (bytes, bytearray)) else bytes((byte,)))
+        if options.get('copyaudio') and chapter.audio.is_file():
+            target = "%s-%d.pcm" % (os.path.splitext(options.get('outfile'))[0], chapter.id)
+            shutil.copy2(chapter.audio, target)
 
     outFile.seek(frameOffset)
     for chapter in chapters:
@@ -145,8 +149,8 @@ def main():
                 'Now writing frame %s of scene %02d (%s) at offset 0x%08x.'
                 % (frame.name, chapter.id, chapter.name, outFile.tell())
             )
-            lengthHeader = ((len(frame.tilemap) // 2) & 0x7ff) | (((len(frame.tiles) >> colorDepth) & 0x7ff) << 11) | (
-                ((len(frame.palette) // 2) & 0xff) << 22
+            lengthHeader = ((frame.map_size // 2) & 0x7ff) | (((frame.tile_size >> colorDepth) & 0x7ff) << 11) | (
+                ((frame.palette_size // 2) & 0xff) << 22
             )
             outFile.write(bytes((frameId & 0xff,)))
             outFile.write(bytes(((frameId & 0xff00) >> 8,)))
@@ -154,9 +158,7 @@ def main():
             outFile.write(bytes(((lengthHeader & 0xff00) >> 8,)))
             outFile.write(bytes(((lengthHeader & 0xff0000) >> 16,)))
             outFile.write(bytes(((lengthHeader & 0xff000000) >> 24,)))
-            outFile.write(frame.tilemap)
-            outFile.write(frame.tiles)
-            outFile.write(frame.palette)
+            frame.write(outFile)
             frameId += 1
 
     outFile.close()
@@ -195,31 +197,46 @@ class Chapter:
             logging.error('Invalid chapter id in id-file %s.' % idFile)
             sys.exit(1)
 
-        self.frames = [Frame(os.path.splitext(frameBaseFile)[0], self.path, options) for root, dirs, files in os.walk(self.path) for frameBaseFile in sorted(files) if frameBaseFile.find("gfx_video.tiles") >= 0]
-
-        if self.frames:
-            self.frames.append(self.frames[-1])
-            self.frames.append(self.frames[-1])
-
-        audioFiles = [audio for root, dirs, files in os.walk(self.path) for audio in sorted(files) if audio.find("sfx_video.pcm") >= 0]
-        if len(audioFiles) != 1:
-            logging.warning('Chapter folder %s does not contain exactly one msu1 pcm audio file. Proceeding without audio.' % chapterDir)
-            self.audio = b''
+        # Ignore orphaned files after a shorter extraction. A legacy tiles-only
+        # chapter can still be packaged if it meets the current hardware limits.
+        folder = Path(self.path)
+        manifest = folder / '.msu-encoder.json'
+        if manifest.is_file():
+            data = json.loads(manifest.read_text())
+            if 'frames' not in data:
+                sys.exit(f'{self.name}: interrupted conversion. Reconvert this chapter.')
+            frame_names = [entry[0] for entry in data['frames']]
+        elif (folder / '.msu-source.json').exists():
+            sys.exit(f'{self.name}: frames have been re-extracted. Reconvert this chapter.')
         else:
-            with getInFile('%s%s' % (self.path, audioFiles.pop())) as audioFile:
-                self.audio = audioFile.read()
+            frame_names = sorted(p.name for p in folder.glob('*.gfx_video.tiles'))
+        self.frames = [Frame(folder / os.path.splitext(name)[0], options)
+                       for name in frame_names]
+        if self.frames:
+            self.frames.extend([self.frames[-1]] * 2)
+        self.audio = folder / 'sfx_video.pcm'
 
 
 class Frame:
-    def __init__(self, frameFileBase, path, options):
-        self.name = frameFileBase
-        with getInFile('%s%s.tiles' % (path, frameFileBase)) as tempFile:
-            self.tiles = tempFile.read()
-        with getInFile('%s%s.tilemap' % (path, frameFileBase)) as tempFile:
-            self.tilemap = tempFile.read()
-        with getInFile('%s%s.palette' % (path, frameFileBase)) as tempFile:
-            self.palette = tempFile.read()
-        self.length = len(self.tiles) + len(self.tilemap) + len(self.palette)
+    """Keep only sizes for the index pass, then stream the payloads in order."""
+    def __init__(self, base, options):
+        self.name = str(base)
+        self.map_size, self.tile_size, self.palette_size = (
+            os.path.getsize(self.name + ext) for ext in ('.tilemap', '.tiles', '.palette'))
+        if options.get('bpp') == 4:
+            if (not 0 < self.tile_size <= 512 * 32 or self.tile_size % 32
+                    or not 0 < self.palette_size <= 8 * 32 or self.palette_size % 32
+                    or self.map_size != 32 * 20 * 2):
+                sys.exit(f'Invalid 4bpp MSU frame sizes for {self.name}. Reconvert this chapter.')
+        self.length = self.tile_size + self.map_size + self.palette_size
+
+    def write(self, output):
+        for ext, size in (('.tilemap', self.map_size), ('.tiles', self.tile_size),
+                          ('.palette', self.palette_size)):
+            data = Path(self.name + ext).read_bytes()
+            if len(data) != size:
+                sys.exit(f'{self.name}{ext} changed while packaging.')
+            output.write(data)
 
 
 def getOutFile(fileName):
@@ -229,15 +246,6 @@ def getOutFile(fileName):
         logging.error('unable to access required output-file %s' % fileName)
         sys.exit(1)
     return outFile
-
-
-def getInFile(fileName):
-    try:
-        inFile = open(fileName, 'rb')
-    except IOError:
-        logging.error('unable to access required input-file %s' % fileName)
-        sys.exit(1)
-    return inFile
 
 
 if __name__ == "__main__":

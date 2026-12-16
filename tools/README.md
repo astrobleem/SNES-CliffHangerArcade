@@ -9,10 +9,10 @@ Install Python dependencies with `pip install -r requirements.txt`.
 | Tool | Purpose |
 | --- | --- |
 | **Core Pipeline** | |
-| `lua_scene_exporter.py` | Export DirkSimple `game.lua` scene data to XML event files with frame-accurate timing |
-| `xmlsceneparser.py` | Convert XML chapter events to assembly `.script` + `.data` files (516 chapters) |
+| `lua_scene_exporter_cliff.py` | Export DirkSimple `game.lua` scene data to XML event files with frame-accurate timing |
+| `xmlsceneparser.py` | Convert XML chapter events to assembly `.script` + `.data` files (265 chapters) |
 | `generate_msu_data_cliff.py` | Full MSU-1 video pipeline: frame extraction from cliff.m2v, tile conversion, .msu packaging |
-| `generate_playthrough_tests.py` | Generate per-scene Mesen Lua test scripts with golden path BFS |
+| `generate_playthrough_tests.py` | Generate per-scene Mesen Lua test scripts from the compiled move tables |
 | `build_dist.sh` | Full distribution build: ROM + MSU-1 video/audio + frame preservation |
 | **Graphics & Assets** | |
 | `animationWriter_sfc.py` | Convert PNG frames to SNES animation format via superfamiconv (sprites/backgrounds) |
@@ -27,7 +27,7 @@ Install Python dependencies with `pip install -r requirements.txt`.
 | **MSU-1 Audio & Data** | |
 | `msu1blockwriter.py` | Package chapter tile/tilemap/palette data into .msu file format |
 | `msu1pcmwriter.py` | Validate WAV and prepend MSU-1 PCM header (44.1 kHz stereo 16-bit) |
-| `convert_roar_pcm.py` | Convert dragon roar WAV to MSU-1 PCM (track 900) |
+| `convert_roar_pcm.py` | Convert splash thunder WAV to MSU-1 PCM (track 900) |
 | `generate_manifest.py` | Generate manifest.xml for bsnes/higan MSU-1 emulation |
 | `verify_msu.py` | Verify .msu binary consistency against chapter.id files |
 | **Video Source Processing** | |
@@ -36,7 +36,7 @@ Install Python dependencies with `pip install -r requirements.txt`.
 | **Event & Chapter Management** | |
 | `create_event.py` | Generate boilerplate .h + .65816 for new Event classes |
 | `remove_event.py` | Delete Event class files |
-| `chapter_event_inventory.py` | Inventory all event types across 516 chapters, generate coverage report |
+| `chapter_event_inventory.py` | Inventory all event types across 265 chapters, generate coverage report |
 | `expand_cutscene_events.py` | Expand cutscene event macros with boilerplate method code |
 | `regen_chapters.sh` | Regenerate chapter include files from all XMLs |
 | **FXPAK Pro Hardware** | |
@@ -73,82 +73,11 @@ Install Python dependencies with `pip install -r requirements.txt`.
 
 ## Core Pipeline
 
-### lua_scene_exporter.py
+The [build guide](../BUILD.md) covers the full pipeline, optional GUI and tests. Use `build_dist.sh` for an assembled and checked distribution. Use `generate_msu_data_cliff.py` for individual chapters and preview conversions.
 
-Exports DirkSimple `game.lua` scene data to XML event files in `data/events/`. Resolves laserdisc frame numbers to per-segment video timing using `data/segment_timing.json` for frame-accurate chapter seeking. Also derives chapter exit routing (`scene_router` for most scenes, direct transitions for introduction and finale).
+The Lua exporter writes XML timelines in laserdisc frames at 30000/1001 Hz. `xmlsceneparser.py` and `generate_ld_frame_table.py` convert absolute boundaries to playback units using integer arithmetic. All 265 IDs must stay in sync with the ROM. A script-only chapter has an empty media pointer.
 
-```bash
-wsl -e bash -c "cd <wsl-project-root> && python3 tools/lua_scene_exporter.py"
-```
-
-**Important:** Must be re-run before `make` when changing scene routing. `make` only runs `xmlsceneparser.py` (XML to assembly), not this tool.
-
-### xmlsceneparser.py
-
-Converts XML chapter event definitions from `data/events/` into assembly source. Each XML produces:
-- `chapter.script` — CHAPTER macro + 24-bit pointer to event data + DIE (~10 bytes)
-- `chapter.data` — event data table: 7 words (14 bytes) per event, terminated by `.dw 0`
-
-```bash
-python3 tools/xmlsceneparser.py data/events/black_knight_seq2.xml
-```
-
-Type normalization: `direction` + `type="left"` becomes `Event.direction_generic` with `JOY_DIR_LEFT`, sequence events become `Event.seq_generic`, etc.
-
-### generate_msu_data_cliff.py
-
-Orchestrates the full MSU-1 video pipeline for Cliff Hanger's single-file video format. Reads `cliff/cliff.txt` to discover the video/audio filenames, then processes each chapter:
-
-1. **Phase 1:** Extract 256x192 PNG frames via ffmpeg (CPU decode, yadif deinterlace, 29.97 fps)
-2. **Phase 2:** Extract audio from cliff.ogg per chapter to MSU-1 PCM format
-3. **Phase 2b:** Copy PCM files to build/ and distribution/ directories
-4. **Phase 3:** Convert each PNG to SNES palette/tiles/tilemap via superfamiconv, then merge 768 unique tiles to 512 per frame using RGB-space L2-distance greedy reduction
-5. **Phase 4:** Package all chapters into single `.msu` file via msu1blockwriter.py
-
-```bash
-# Full pipeline
-wsl -e bash -c "cd <wsl-project-root> && python3 tools/generate_msu_data_cliff.py --workers 8"
-
-# Skip frame extraction, reuse existing PNGs
-wsl -e bash -c "cd <wsl-project-root> && python3 tools/generate_msu_data_cliff.py --skip-extract --workers 8"
-
-# Audio-only (skip video extraction, conversion, and packaging)
-wsl -e bash -c "cd <wsl-project-root> && python3 tools/generate_msu_data_cliff.py --skip-extract --skip-convert --skip-package --workers 8"
-```
-
-**Key constraints:**
-- `OPENBLAS_NUM_THREADS=1` set automatically to prevent BLAS thread corruption
-- superfamiconv requires RELATIVE paths (not absolute `/mnt/` paths)
-- 16 colors per frame (1 sub-palette); CGRAM limited to 8 BG palettes
-- `make clean` DELETES `data/chapters/` — run MSU generation AFTER final build
-- Source files read from `cliff/` directory (auto-detected via `cliff/cliff.txt`)
-
-**Output:** `build/CliffHangerArcade.msu` + per-chapter `.pcm` files
-
-### generate_playthrough_tests.py
-
-Generates per-scene Mesen Lua test scripts that verify every gameplay scene is beatable. Parses 518 `chapter.data` files, builds directed chapter graphs, finds golden paths via BFS, and reads `.sym` file for current ROM addresses.
-
-```bash
-# Generate all 28 scene test scripts
-wsl -e bash -c "cd <wsl-project-root> && python3 tools/generate_playthrough_tests.py"
-
-# Single scene
-wsl -e bash -c "cd <wsl-project-root> && python3 tools/generate_playthrough_tests.py --scene 15"
-
-# Dry-run (show golden paths without generating files)
-wsl -e bash -c "cd <wsl-project-root> && python3 tools/generate_playthrough_tests.py --dry-run"
-```
-
-**Must regenerate after every build** because ROM addresses shift. Reads `build/SuperDragonsLairArcade.sym` automatically.
-
-### build_dist.sh
-
-Full distribution build: clean ROM build, MSU-1 video/audio generation, frame preservation, and output packaging.
-
-```bash
-wsl -e bash -c "cd <wsl-project-root> && bash tools/build_dist.sh"
-```
+Run `make check` for the event compiler, quality, packaging and GUI tests. For a controller-driven run with synthetic data, run `python3 tools/check_snes_prompts.py /path/to/snes9x_libretro.so` after building. The separate `check_msu_runtime.py` test exercises the linked CPU routines with simulated registers. Regenerate Mesen scripts with `generate_playthrough_tests.py` whenever the ROM or symbols change.
 
 ## Graphics & Assets
 
@@ -189,34 +118,9 @@ Rotates a source arrow sprite PNG to generate directional variants (90 degrees c
 
 ## MSU-1 Audio & Data
 
-### msu1blockwriter.py
+The video converter uses `tiledpalettequant.py` and NumPy for palette selection and pattern reuse. The MSU writer packs tilemaps, patterns and palettes, then repeats each final frame twice. `verify_msu.py` checks sizes, palette and tile references, ID slots, pointer offsets and final-frame copies. Pass `--require-complete --require-audio` to check the whole game and track lengths.
 
-Assembles per-chapter frame data (tiles, tilemaps, palettes) into a single `.msu` data file with header, pointer table, and chapter entries. Also writes per-chapter `.pcm` audio files.
-
-```bash
-python3 msu1blockwriter.py -bpp 4 -infilebase build/chapters \
-  -outfile build/SuperDragonsLairArcade.msu -title "SUPER DRAGON'S LAIR" -fps 24
-```
-
-### msu1pcmwriter.py
-
-Validates WAV audio (must be stereo, 16-bit, 44.1 kHz RIFF PCM) and prepends the MSU-1 PCM header with optional loop point.
-
-```bash
-python3 msu1pcmwriter.py -infile audio/scene1.wav -outfile build/scene1-1.pcm -loopstart 0
-```
-
-### convert_roar_pcm.py
-
-Converts the dragon roar WAV (`roar.sfx_normal.wav`) to MSU-1 PCM format as track 900 for the MSU-1 splash screen. Output: `data/sounds/SuperDragonsLairArcade-900.pcm`. Only re-run if the source WAV changes.
-
-### generate_manifest.py
-
-Generates `manifest.xml` for bsnes/higan MSU-1 emulation by scanning for actual PCM files in the output directory and listing track IDs.
-
-### verify_msu.py
-
-Verifies `.msu` binary consistency: reads header, pointer table, and chapter entries, comparing against `chapter.id.*` files to ensure all chapters are present and frame counts match.
+The converter writes stereo 44.1 kHz PCM directly. `convert_roar_pcm.py` retains its historical filename and converts `data/sounds/loud_thunder.wav` to track 900. `generate_manifest.py` lists the actual Cliff Hanger tracks in the distribution directory.
 
 ## Event & Chapter Management
 
@@ -315,7 +219,7 @@ Copies extracted video frames from `data/chapters/` subdirectories to `data/vide
 
 ### superfamiconv/
 
-Fast C++ SNES graphics converter for tiles, palettes, and tilemaps. Primary converter for the build pipeline (~100x faster than gracon.py). Pre-built Linux binary included.
+Fast C++ SNES graphics converter for tiles, palettes, and tilemaps. Optional converter for static graphics. Pre-built Linux binary included.
 
 ### snesbrr-2006-12-13/
 
@@ -327,12 +231,12 @@ WLA-DX 9.3 macro assembler/linker for 65816 and SPC700. Pre-built binaries inclu
 
 **Important:** Despite the directory name `9.5-svn`, the actual version is **9.3**. Version 9.4+ breaks the build.
 
-## Not Needed for Normal Builds
+## Other Tools
 
 These tools are legacy, one-time-use, or optional:
 
-- `animationWriter.py` — legacy animation writer (superseded by `animationWriter_sfc.py`)
-- `gracon.py` — legacy graphics converter (superseded by superfamiconv)
+- `animationWriter.py` — default animation writer
+- `gracon.py` — default graphics converter
 - `mod2snes.py` — MOD to SPC conversion (bypassed by MSU-1 audio)
 - `debugLog.py` — recursive data structure logging helper
 - `userOptions.py` — lightweight CLI option parser for legacy tools

@@ -1,18 +1,25 @@
 <chapter name="endg_move07">
 	<timeline>
-		<timestart min="23" second="48" ms="996" frame="42827" />
-		<timeend min="23" second="50" ms="97" frame="42860" />
+		<timestart min="23" second="48" ms="994" frame="42827" />
+		<timeend min="23" second="50" ms="95" frame="42860" />
 	</timeline>
 	<params />
 	<macros />
 	<events>
+		<event type="checkpoint">
+			<timeline>
+				<timestart min="23" second="48" ms="994" frame="42827" />
+			</timeline>
+			<result><none name="endg_move06" /></result>
+		</event>
 		<event type="direction" automacro="direction">
 			<timeline>
-				<timestart min="23" second="48" ms="996" frame="42827" />
-				<timeend min="23" second="49" ms="997" frame="42857" />
+				<timestart min="23" second="48" ms="994" frame="42827" />
+				<timeend min="23" second="49" ms="995" frame="42857" />
 			</timeline>
 			<params>
 				<str key="type" value="up" />
+				<int key="wrong_mask" value="32896" />
 			</params>
 			<result><playchapter name="endg_move08" /></result>
 		</event>

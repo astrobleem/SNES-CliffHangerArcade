@@ -10,7 +10,7 @@
 .section "Event.direction_generic"
 
 ; expected direction mask is passed as OBJECT.CALL.ARG.5
-; optional immediate-branch flag is passed as OBJECT.CALL.ARG.6 (non-zero)
+; ARG.6 contains the incorrect input mask and two low flag bits.
 
   METHOD init
   rep #$31
@@ -23,37 +23,21 @@
   lda OBJECT.CALL.ARG.5,s
   sta this.direction
 
-  lda #(JOY_DIR_LEFT | JOY_DIR_RIGHT)
-  eor this.direction
-  sta this.wrongMask
-
-  ; Build input mask: hands (A) and feet (B) each accept only their own button
-  lda this.direction
-  cmp #JOY_BUTTON_A
-  bne _not_hands_mask
-    lda #JOY_BUTTON_A
-    bra _store_input_mask
-_not_hands_mask:
-  cmp #JOY_BUTTON_B
-  bne _not_feet_mask
-    lda #JOY_BUTTON_B
-    bra _store_input_mask
-_not_feet_mask:
-  ; directional events: inputMask = direction
-_store_input_mask:
-  sta this.inputMask
-
+  ; The exporter emits the visible choice first, followed by any other
+  ; valid buttons. Share one prompt, one decision and one score award.
+  ora.w GLOBAL.moveChoices
+  sta.w GLOBAL.moveChoices
+  lda.b event.endFrame
+  sta.w GLOBAL.moveDeadline
   lda OBJECT.CALL.ARG.6,s
-  and #$0001
-  sta this.branchImmediate
-  stz this.hasTriggered
-
-  ; Check hide-arrow flag (bit 1 of arg1 = death-trap direction)
+  and #$fff0
+  sta this.wrongMask
   lda OBJECT.CALL.ARG.6,s
   and #$0002
   beq _createArrows
-  jmp ++++              ; skip arrow creation, go to audio
+    rts
 _createArrows:
+  NEW Player.CLS.PTR event.player
 
   ;choose assets and positioning based on direction mask
   lda this.direction
@@ -65,9 +49,9 @@ _direction_hasDir:
     ;hands action — show hands icon near bottom of screen
     NEW Hands_icon.CLS.PTR this.sprite 120 360
     lda #120
-    sta this.scoreX
+    sta this.promptX
     lda #140
-    sta this.scoreY
+    sta this.promptY
     lda event.endFrame
     CALL Hands_icon.reset.MTD this.sprite 120 360
     jmp ++++
@@ -77,9 +61,9 @@ _not_hands:
     ;feet action — show feet icon near bottom of screen
     NEW Feet_icon.CLS.PTR this.sprite 120 360
     lda #120
-    sta this.scoreX
+    sta this.promptX
     lda #140
-    sta this.scoreY
+    sta this.promptY
     lda event.endFrame
     CALL Feet_icon.reset.MTD this.sprite 120 360
     jmp ++++
@@ -96,18 +80,18 @@ _notDown:
 _skip_up_check:
         NEW Right_arrow.CLS.PTR this.sprite 160 300
         lda #160
-        sta this.scoreX
+        sta this.promptX
         lda #80
-        sta this.scoreY
+        sta this.promptY
         lda event.endFrame
         CALL Right_arrow.reset.MTD this.sprite 160 300
         jmp ++++
   ;left arrow assets
 + NEW Left_arrow.CLS.PTR this.sprite 60 300
   lda #60
-  sta this.scoreX
+  sta this.promptX
   lda #80
-  sta this.scoreY
+  sta this.promptY
   lda event.endFrame
   CALL Left_arrow.reset.MTD this.sprite 60 300
   jmp ++++
@@ -115,9 +99,9 @@ _skip_up_check:
   ;down arrow assets
 ++ NEW Down_arrow.CLS.PTR this.sprite 110 300
   lda #110
-  sta this.scoreX
-  lda #156
-  sta this.scoreY
+  sta this.promptX
+  lda #154
+  sta this.promptY
   lda event.endFrame
   CALL Down_arrow.reset.MTD this.sprite 110 300
   jmp ++++
@@ -125,9 +109,9 @@ _skip_up_check:
   ;up arrow assets
 +++ NEW Up_arrow.CLS.PTR this.sprite 110 300
   lda #110
-  sta this.scoreX
+  sta this.promptX
   lda #36
-  sta this.scoreY
+  sta this.promptY
   lda event.endFrame
   CALL Up_arrow.reset.MTD this.sprite 110 300
 
@@ -138,100 +122,70 @@ _skip_up_check:
   METHOD play
   rep #$31
 
+  lda.w GLOBAL.acceptedTarget
+  ora.w GLOBAL.moveFailed
+  bne _play_done
+  lda this.sprite+2
+  cmp #oopCreateNoPtr
+  beq _play_done
   jsr Event.template.waitTimeline
   bcs _in_timeline
-    ; Hide arrow sprite when event window expires (prevents stale arrows
-    ; from sequential direction windows within the same chapter)
-    lda event.age
-    beq _play_done              ; never activated, nothing to hide
-    lda this.sprite+2
-    cmp #oopCreateNoPtr
-    beq _play_done              ; no sprite or already hidden
-      lda #0
-      CALL Right_arrow.reset.MTD this.sprite 0 300
-      lda #oopCreateNoPtr
-      sta this.sprite+2          ; prevent repeated hide calls
 _play_done:
-    rts
+  rts
 _in_timeline:
-
   ; First active frame: show sprite + play sound
   lda event.age
   cmp #1
   bne _past_first_frame
-    lda this.sprite+2
-    cmp #oopCreateNoPtr
-    beq _no_show
-      pei (this.scoreY)
-      pei (this.scoreX)
-      lda event.endFrame
-      ldx #this.sprite
-      ldy #Right_arrow.reset.MTD
-      jsr core.object.call
-      pla
-      pla
-      lda.w #SAMPLE.0.TURN
-      CALL Spc.SpcPlaySoundEffect.MTD this.audio
-_no_show:
+    pei (this.promptY)
+    pei (this.promptX)
+    lda event.endFrame
+    ldx #this.sprite
+    ldy #Right_arrow.reset.MTD
+    jsr core.object.call
+    pla
+    pla
+    lda.w #SAMPLE.0.TURN
+    CALL Spc.SpcPlaySoundEffect.MTD this.audio
 _past_first_frame:
 
-  ;attract mode: direction=0 means check START button
-  lda this.direction
-  bne _direction_normalCheck
-    ldx #INPUT.DEVICE.ID.0
-    jsr core.input.get.trigger
-    and.w #$FFF0
-    beq _direction_done
-      ;any button pressed in attract mode: trigger result (no score)
-      jsr abstract.Event.triggerResult
-      sep #$20
-      lda #1
-      sta this.hasTriggered
-      rep #$20
-      rts
-
-_direction_normalCheck:
-  ;check if player pressed the expected direction
+  ; Show each prompt in the idle demonstration, then automatically
+  ; accept it halfway through the window without changing the score.
+  lda.w GLOBAL.gameMode
+  beq _direction_input
+    lda.b event.endFrame
+    sec
+    sbc.b event.startFrame
+    lsr a
+    clc
+    adc.b event.startFrame
+    jsr GLOBAL.checkFrameReached
+    bcc _direction_done
+    lda.b event.resultTarget
+    sta.w GLOBAL.acceptedTarget
+    bra _direction_hide
+_direction_input:
+  ; game.lua tests explicit incorrect moves first. Irrelevant buttons
+  ; (including credit and pause) do not settle the decision.
   ldx #INPUT.DEVICE.ID.0
   jsr core.input.get.trigger
-  and this.inputMask
-  bne _direction_correctPress
-  jmp _direction_done
-_direction_correctPress:
-      lda this.hasTriggered
-      and #$00FF                ;hasTriggered is db, mask off stale high byte
-      bne _direction_done
-
-      jsr core.input.get.trigger
-      and this.inputMask
-      beq _score_default
-        lda event.age
-        cmp #EVENT.BONUS.EXTRA.TIMEOUT
-        bcs _score_default
-          lda #PLAYER.BONUS.EXTRA
-          bra _spawn_score
-_score_default:
-      lda #PLAYER.BONUS.DEFAULT
-_spawn_score:
-        NEW Sprite.score.CLS.PTR oopCreateNoPtr this.scoreX this.scoreY
-
-        ; Hide sprite (visual feedback that input was accepted)
-        ; Don't kill — singletons must stay alive to avoid slot doubling
-        lda this.sprite+2
-        cmp #oopCreateNoPtr
-        beq _no_hide_sprite
-          lda #0
-          CALL Right_arrow.reset.MTD this.sprite 0 300
-_no_hide_sprite:
-
-        ; Trigger immediately — chapter transition kills all events
-        jsr abstract.Event.triggerResult
-        sep #$20
-        lda #1
-        sta this.hasTriggered
-        rep #$20
-        rts
-
+  and this.wrongMask
+  beq _direction_check
+    sta.w GLOBAL.moveFailed
+    bra _direction_hide
+_direction_check:
+  jsr core.input.get.trigger
+  and.w GLOBAL.moveChoices
+  beq _direction_done
+    lda.b event.resultTarget
+    sta.w GLOBAL.acceptedTarget
+    lda #5                     ; scores are in thousands
+    CALL Player.addToScore.MTD event.player
+_direction_hide:
+  lda #0
+  CALL Right_arrow.reset.MTD this.sprite 0 300
+  lda #oopCreateNoPtr
+  sta this.sprite+2
 _direction_done:
   rts
 

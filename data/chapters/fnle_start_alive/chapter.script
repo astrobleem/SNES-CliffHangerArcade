@@ -6,4 +6,11 @@
     .dw fnle_start_alive.events
     .db :fnle_start_alive.events
 
+    sep #$20
+    lda #6
+    sta.w GLOBAL.currentScene
+    rep #$20
+    lda #6
+    sta.w GLOBAL.sceneRow
+
     DIE

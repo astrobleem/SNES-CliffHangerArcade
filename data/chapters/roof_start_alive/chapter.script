@@ -6,4 +6,11 @@
     .dw roof_start_alive.events
     .db :roof_start_alive.events
 
+    sep #$20
+    lda #3
+    sta.w GLOBAL.currentScene
+    rep #$20
+    lda #3
+    sta.w GLOBAL.sceneRow
+
     DIE

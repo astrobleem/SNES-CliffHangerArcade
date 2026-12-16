@@ -109,12 +109,11 @@ _continue_screen.noSelect:
       beq _continue_screen.noInput
         dec a
         sta.w GLOBAL.credits
-        lda.w #SAMPLE.0.SAVEME
+        lda.w #SAMPLE.0.OK
         CALL Spc.SpcPlaySoundEffect.MTD contSpc
         ;find existing Player singleton and populate hash pointer
         NEW Player.CLS.PTR objPlayer
-        ;reset player lives
-        CALL Player.reset.MTD objPlayer
+        CALL Player.refillLives.MTD objPlayer
         jmp _continue_screen.doContinue
 
 _continue_screen.noInput:
@@ -140,7 +139,7 @@ _continue_screen.noInput:
 _continue_screen.timerNotZero:
   rts
 
-  ;=== Timeout: fade out and go to title screen ===
+  ;=== Timeout: fade out and show the final score ===
 _continue_screen.timeout:
   lda.w #SAMPLE.0.TECHNIQUE
   CALL Spc.SpcPlaySoundEffect.MTD contSpc

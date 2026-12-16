@@ -1,6 +1,7 @@
 .include "src/config/config.inc"
 
-.def PLAYER.LIFES.DEFAULT 5
+; Includes the current attempt, like data/game.lua's starting_lives.
+.def PLAYER.LIFES.DEFAULT 6
 		 
 .struct playerStruct
   score dw

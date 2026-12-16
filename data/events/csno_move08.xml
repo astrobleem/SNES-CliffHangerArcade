@@ -1,18 +1,25 @@
 <chapter name="csno_move08">
 	<timeline>
-		<timestart min="1" second="21" ms="648" frame="2447" />
-		<timeend min="1" second="22" ms="216" frame="2464" />
+		<timestart min="1" second="22" ms="49" frame="2459" />
+		<timeend min="1" second="22" ms="983" frame="2487" />
 	</timeline>
 	<params />
 	<macros />
 	<events>
+		<event type="checkpoint">
+			<timeline>
+				<timestart min="1" second="22" ms="49" frame="2459" />
+			</timeline>
+			<result><none name="csno_move07" /></result>
+		</event>
 		<event type="direction" automacro="direction">
 			<timeline>
-				<timestart min="1" second="21" ms="648" frame="2447" />
+				<timestart min="1" second="22" ms="49" frame="2459" />
 				<timeend min="1" second="22" ms="983" frame="2487" />
 			</timeline>
 			<params>
 				<str key="type" value="right" />
+				<int key="wrong_mask" value="33408" />
 			</params>
 			<result><playchapter name="csno_move09" /></result>
 		</event>

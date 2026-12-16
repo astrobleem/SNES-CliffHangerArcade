@@ -1,23 +1,25 @@
 <chapter name="cstl_move02">
 	<timeline>
-		<timestart min="14" second="18" ms="25" frame="25715" />
-		<timeend min="14" second="19" ms="693" frame="25765" />
+		<timestart min="14" second="18" ms="458" frame="25728" />
+		<timeend min="14" second="19" ms="692" frame="25765" />
 	</timeline>
 	<params />
 	<macros />
 	<events>
 		<event type="checkpoint">
 			<timeline>
-				<timestart min="14" second="18" ms="25" />
+				<timestart min="14" second="18" ms="458" frame="25728" />
 			</timeline>
+			<result><none name="cstl_move02" /></result>
 		</event>
 		<event type="direction" automacro="feet">
 			<timeline>
-				<timestart min="14" second="18" ms="25" frame="25715" />
-				<timeend min="14" second="19" ms="26" frame="25745" />
+				<timestart min="14" second="18" ms="458" frame="25728" />
+				<timeend min="14" second="19" ms="25" frame="25745" />
 			</timeline>
 			<params>
 				<str key="type" value="feet" />
+				<int key="wrong_mask" value="3840" />
 			</params>
 			<result><playchapter name="cstl_move03" /></result>
 		</event>

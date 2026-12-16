@@ -6,4 +6,11 @@
     .dw endg_start_alive.events
     .db :endg_start_alive.events
 
+    sep #$20
+    lda #8
+    sta.w GLOBAL.currentScene
+    rep #$20
+    lda #8
+    sta.w GLOBAL.sceneRow
+
     DIE

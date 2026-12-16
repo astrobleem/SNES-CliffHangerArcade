@@ -1,23 +1,25 @@
 <chapter name="fn2_move28">
 	<timeline>
-		<timestart min="20" second="6" ms="673" frame="36164" />
-		<timeend min="20" second="12" ms="112" frame="36327" />
+		<timestart min="20" second="6" ms="672" frame="36164" />
+		<timeend min="20" second="12" ms="111" frame="36327" />
 	</timeline>
 	<params />
 	<macros />
 	<events>
 		<event type="checkpoint">
 			<timeline>
-				<timestart min="20" second="6" ms="673" />
+				<timestart min="20" second="6" ms="672" frame="36164" />
 			</timeline>
+			<result><none name="fn2_move28" /></result>
 		</event>
 		<event type="direction" automacro="action">
 			<timeline>
-				<timestart min="20" second="6" ms="673" frame="36164" />
-				<timeend min="20" second="7" ms="674" frame="36194" />
+				<timestart min="20" second="6" ms="672" frame="36164" />
+				<timeend min="20" second="7" ms="673" frame="36194" />
 			</timeline>
 			<params>
 				<str key="type" value="action" />
+				<int key="wrong_mask" value="3840" />
 			</params>
 			<result><playchapter name="fn2_move29" /></result>
 		</event>

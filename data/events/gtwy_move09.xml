@@ -1,18 +1,25 @@
 <chapter name="gtwy_move09">
 	<timeline>
-		<timestart min="3" second="10" ms="524" frame="5710" />
+		<timestart min="3" second="10" ms="857" frame="5720" />
 		<timeend min="3" second="11" ms="925" frame="5752" />
 	</timeline>
 	<params />
 	<macros />
 	<events>
+		<event type="checkpoint">
+			<timeline>
+				<timestart min="3" second="10" ms="857" frame="5720" />
+			</timeline>
+			<result><none name="gtwy_move07" /></result>
+		</event>
 		<event type="direction" automacro="direction">
 			<timeline>
-				<timestart min="3" second="10" ms="524" frame="5710" />
-				<timeend min="3" second="11" ms="859" frame="5750" />
+				<timestart min="3" second="10" ms="857" frame="5720" />
+				<timeend min="3" second="11" ms="858" frame="5750" />
 			</timeline>
 			<params>
 				<str key="type" value="left" />
+				<int key="wrong_mask" value="32896" />
 			</params>
 			<result><playchapter name="gtwy_move10" /></result>
 		</event>

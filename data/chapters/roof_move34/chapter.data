@@ -1,4 +1,5 @@
 roof_move34.events:
-    .dw Event.chapter.CLS.PTR, $0000, $001a, EventResult.playchapter, roof_death02, 261, 0
-    .dw Event.direction_generic.CLS.PTR, $0000, $0020, EventResult.playchapter, roof_move35, JOY_DIR_LEFT, 0
+    .dw Event.chapter.CLS.PTR, $0000, $0020, EventResult.playchapter, roof_death02, 261, 1
+    .dw Event.checkpoint.CLS.PTR, $0000, $0000, EventResult.none, roof_move25, 0, 0
+    .dw Event.direction_generic.CLS.PTR, $0000, $0020, EventResult.playchapter, roof_move35, JOY_DIR_LEFT, 32896
     .dw 0

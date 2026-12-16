@@ -114,6 +114,7 @@ TextstringLUT:
 	PTRLONG TextstringLUT T_sceneName.7
 	PTRLONG TextstringLUT T_sceneName.8
 	PTRLONG TextstringLUT T_pause
+	PTRLONG TextstringLUT T_gameOver
 	PTRLONG TextstringLUT T_max
 	
 .ends

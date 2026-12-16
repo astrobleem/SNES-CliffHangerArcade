@@ -19,32 +19,27 @@
     jsr abstract.Iterator.each.byId
     bcs +
 
-      ;load some default hiscores if none present yet
-      pea HIGHSCORE.COUNT	;counter
-      pea 10	;score
+      ; Seed the SNES top five from game.lua only on a fresh save.
+      ldx #0
 -
-        lda 1,s
-
-        pea $0053	;"d4s "
-        pea $3444
+        phx
+        lda.l _main.defaultScores+4,x
+        pha
+        lda.l _main.defaultScores+2,x
+        pha
+        lda.l _main.defaultScores,x
         pha
         NEW Score.CLS.PTR oopCreateNoPtr
         pla
         pla
         pla
-
-        lda 1,s
+        plx
+        txa
         clc
-        adc.w #10
-        sta 1,s
-
-        lda 3,s
-        dec a
-        sta 3,s
-        bne -
-
-      pla
-      pla
+        adc #6
+        tax
+        cpx #(HIGHSCORE.COUNT * 6)
+        bcc -
 
 +
 
@@ -56,3 +51,15 @@
 
   jsr SavePC
   rts
+
+_main.defaultScores:
+  .dw 1000
+  .db "JMH",0
+  .dw 90
+  .db "PMR",0
+  .dw 80
+  .db "EMJ",0
+  .dw 70
+  .db "APH",0
+  .dw 60
+  .db "VAV",0

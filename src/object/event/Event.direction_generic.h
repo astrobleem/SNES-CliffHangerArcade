@@ -3,14 +3,10 @@
 .struct vars
   sprite ds 4
   audio ds 4
-  age dw
   direction dw
   wrongMask dw
-  inputMask dw
-  scoreX dw
-  scoreY dw
-  branchImmediate db
-  hasTriggered db
+  promptX dw
+  promptY dw
 .endst
 
 ;zp-vars

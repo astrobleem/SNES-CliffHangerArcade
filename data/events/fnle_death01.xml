@@ -1,7 +1,7 @@
 <chapter name="fnle_death01">
 	<timeline>
-		<timestart min="17" second="23" ms="544" frame="31275" />
-		<timeend min="17" second="35" ms="22" frame="31619" />
+		<timestart min="17" second="23" ms="542" frame="31275" />
+		<timeend min="17" second="35" ms="21" frame="31619" />
 	</timeline>
 	<params>
 		<int key="kills_player" value="1" />

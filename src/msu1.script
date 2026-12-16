@@ -96,6 +96,7 @@
 ++
 	CALL Msulogo.kill.MTD objMsuLogo
 	CALL Background.generic.kill.MTD msu1Bg
+	CALL Msu1.audio.kill.MTD objMsu1Audio
 
     jsr core.cgram.clear
 

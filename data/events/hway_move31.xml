@@ -1,7 +1,7 @@
 <chapter name="hway_move31">
 	<timeline>
-		<timestart min="12" second="32" ms="619" frame="22556" />
-		<timeend min="12" second="33" ms="420" frame="22580" />
+		<timestart min="12" second="33" ms="19" frame="22568" />
+		<timeend min="12" second="33" ms="620" frame="22586" />
 	</timeline>
 	<params />
 	<macros />

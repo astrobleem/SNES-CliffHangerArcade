@@ -6,4 +6,11 @@
     .dw hway_start_alive.events
     .db :hway_start_alive.events
 
+    sep #$20
+    lda #4
+    sta.w GLOBAL.currentScene
+    rep #$20
+    lda #4
+    sta.w GLOBAL.sceneRow
+
     DIE

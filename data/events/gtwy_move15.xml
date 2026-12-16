@@ -6,6 +6,12 @@
 	<params />
 	<macros />
 	<events>
+		<event type="checkpoint">
+			<timeline>
+				<timestart min="3" second="23" ms="804" frame="6108" />
+			</timeline>
+			<result><none name="gtwy_move14" /></result>
+		</event>
 		<event type="direction" automacro="direction">
 			<timeline>
 				<timestart min="3" second="23" ms="804" frame="6108" />
@@ -13,6 +19,7 @@
 			</timeline>
 			<params>
 				<str key="type" value="left" />
+				<int key="wrong_mask" value="32896" />
 			</params>
 			<result><playchapter name="gtwy_move16" /></result>
 		</event>

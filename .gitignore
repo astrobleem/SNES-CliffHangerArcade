@@ -44,3 +44,12 @@ Thumbs.db
 
 # Claude local settings
 .claude/settings.local.json
+
+data/chapters/*/.msu-*.json
+data/chapters/*/.msu-*.tmp
+
+project.conf
+build.pid
+build.log
+distribution/manifest.xml
+distribution/test_scene_*.lua

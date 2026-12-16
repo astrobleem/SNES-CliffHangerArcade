@@ -5,15 +5,48 @@ __url__ = ("dforce3000", "dforce3000.de")
 __version__ = "0.1"
 
 '''
-Dragon's Lair iphone xml parser, spits out scene event list, video frames, audio file
+Compile Cliff Hanger XML timelines to SNES event tables.
 '''
 
 import os
 import sys
-import string
 import logging
 import xml.dom.minidom
 import subprocess
+import xml.etree.ElementTree as ET
+
+if __package__:
+  from .lua_scene_exporter_cliff import FRAMERATE, INPUT_MASK, SCENE_ABBREVS
+else:
+  from lua_scene_exporter_cliff import FRAMERATE, INPUT_MASK, SCENE_ABBREVS
+
+
+EVENT_FPS = 24000 / 1001
+
+
+def timestamp_ms(node):
+  """Read an XML timestamp in either the DOM compiler or ElementTree editor."""
+  if node is None:
+    return 0
+  attr = node.getAttribute if hasattr(node, 'getAttribute') else node.get
+  frame = attr('frame')
+  if frame not in (None, ''):
+    return round(int(frame) * 1000 / FRAMERATE)
+  return (int(attr('min') or 0) * 60000 + int(attr('second') or 0) * 1000
+          + int(attr('ms') or 0))
+
+
+def playback_frame(node, fps=EVENT_FPS):
+  """Quantize absolute LD boundaries exactly as the 4:5 video conversion does."""
+  if node is None:
+    return 0
+  attr = node.getAttribute if hasattr(node, 'getAttribute') else node.get
+  frame = attr('frame')
+  if frame not in (None, ''):
+    if fps == EVENT_FPS:
+      return int(frame) * 4 // 5
+    return int(int(frame) * fps / FRAMERATE)
+  return int(timestamp_ms(node) * fps / 1000)
 
 
 '''
@@ -38,6 +71,10 @@ def main():
       'value'            : '.',
       'type'            : 'str'
       },
+    'appendincludes' : {
+      'value'            : True,
+      'type'             : 'bool'
+      },
     'convertedoutfolder'    : {
       'value'            : '',
       'type'            : 'str'
@@ -58,7 +95,7 @@ def main():
       'value'            : 0,
       'type'            : 'int',
       'min'                : 0,
-      'max'                : 255
+      'max'                : 65535
       },            
     'chapterfolder'        : {
       'value'            : '',
@@ -73,7 +110,7 @@ def main():
       'type'            : 'str'
       },      
     'fps'        : {
-      'value'            : 23.9777,
+      'value'            : EVENT_FPS,
       'type'            : 'float',
       'min'                : 1.00,
       'max'                : 30.00
@@ -126,9 +163,8 @@ def main():
     logging.info('Chapter label from XML (%s) differs from filename (%s), using XML name for labels.' % (chapterLabel, options.get('chapter')))
   options.manualSet('chapterlabel', chapterLabel)
 
-  if chapterEvent.frameend - chapterEvent.framestart <= 0:
-    logging.warning( 'No frames in chapter %s, creating minimal chapter.' %  chapterEvent.name)
-    # Don't exit, just create a minimal chapter file
+  if chapterEvent.frameend < chapterEvent.framestart:
+    raise ValueError('Invalid chapter interval in %s' % chapterLabel)
 
   chapterIdFileName = "%s/chapter.id.%03d" % (options.get('chapterfolder'), options.get('chapternumber'))
   try:
@@ -138,7 +174,8 @@ def main():
     logging.error('unable to access chapter id file %s.' % chapterIdFileName)
     sys.exit(1)
 
-  updateChapterIncludeFile(chapterEvent, options)
+  if options.get('appendincludes'):
+    updateChapterIncludeFile(chapterEvent, options)
 
   writeEventFile(events, options)
 
@@ -336,62 +373,65 @@ def optimizeVideoFrames(options):
 
 
 
-# Maps _start_alive chapter labels to scene indices (1-29).
-# When a cross-scene transition lands on a _start_alive chapter,
-# this auto-sets GLOBAL.currentScene so the pause screen shows the correct room name.
+# The pause screen uses a one-based scene ID. After entering a scene the
+# linear router's zero-based index of the next scene has the same value.
 SCENE_INDEX_MAP = {
-  'intr_start_alive': 1,   # introduction
-  'vest_start_alive': 2,   # vestibule
-  'snkr_start_alive': 3,   # snake_room
-  'bowr_start_alive': 4,   # bower
-  'firm_start_alive': 5,   # fire_room
-  'thrn_start_alive': 6,   # throne_room
-  'tltr_start_alive': 7,   # tilting_room
-  'tntr_start_alive': 8,   # tentacle_room
-  'wndr_start_alive': 9,   # wind_room
-  'gg_start_alive': 10,    # giddy_goons
-  'cwbt_start_alive': 11,  # catwalk_bats
-  'mudm_start_alive': 12,  # mudmen
-  'rbal_start_alive': 13,  # rolling_balls
-  'ugr_start_alive': 14,   # underground_river
-  'flrp_start_alive': 15,  # flaming_ropes
-  'fh_start_alive': 16,    # flying_horse
-  'bcld_start_alive': 17,  # bubbling_cauldron
-  'gbat_start_alive': 18,  # giant_bat
-  'cc_start_alive': 19,    # crypt_creeps
-  'alrm_start_alive': 20,  # alice_room
-  'rk_start_alive': 21,    # robot_knight
-  'sm_start_alive': 22,    # smithee
-  'smr_start_alive': 23,   # smithee_reversed
-  'gr_start_alive': 24,    # grim_reaper
-  'ybr_start_alive': 25,   # yellow_brick_road
-  'bknt_start_alive': 26,  # black_knight
-  'lzkg_start_alive': 27,  # lizard_king
-  'tdl_start_alive': 28,   # the_dragons_lair
-  'atmd_start_alive': 29,  # attract_mode
+  prefix + '_start_alive': index
+  for index, prefix in enumerate(SCENE_ABBREVS.values(), 1)
 }
 
+
 def is_death_chapter(events_dir, chapter_name):
-  """Check if a chapter's XML result is lastcheckpoint (death chapter)."""
+  """Death animations can chain to another chapter before lastcheckpoint."""
   for name in (chapter_name, chapter_name.replace('_', '-')):
     xml_path = os.path.join(events_dir, '%s.xml' % name)
     if os.path.exists(xml_path):
       try:
-        with open(xml_path, 'rb') as f:
-          dom = xml.dom.minidom.parseString(f.read())
-        for chapter in dom.getElementsByTagName('chapter'):
-          result_parent = [c for c in chapter.childNodes
-                           if c.nodeType == c.ELEMENT_NODE
-                           and c.tagName == 'result']
-          if result_parent:
-            children = [c for c in result_parent[0].childNodes
-                        if c.nodeType == c.ELEMENT_NODE]
-            if children and children[0].tagName == 'lastcheckpoint':
-              return True
+        root = ET.parse(xml_path).getroot()
+      except (OSError, ET.ParseError):
         return False
-      except:
-        return False
+      for chapter in root.iter('chapter'):
+        # Only inspect chapter-level metadata. A playable chapter can contain
+        # individual direction events that lead to death.
+        if chapter.find("params/*[@key='kills_player'][@value='1']") is not None:
+          return True
+        if (chapter.find('result/lastcheckpoint') is not None or
+            chapter.find('result/restartchapter') is not None):
+          return True
+      return False
   return False
+
+def select_prompt(events_dir, visible_prompts, result, target, start_frame, end_frame):
+  """In XML order, record each visible prompt in the chapter's list."""
+  if start_frame >= end_frame or result in ('lastcheckpoint', 'restartchapter'):
+    return False
+  target = (target or 'none').replace('-', '_')
+  if result == 'playchapter' and target != 'none' and is_death_chapter(events_dir, target):
+    return False
+
+  # Preserve Lua order and show one sprite for equivalent choices.
+  for prev_result, prev_target, start, end in visible_prompts:
+    if prev_result == result and prev_target == target and start <= start_frame and end >= end_frame:
+      return False
+  visible_prompts.append((result, target, start_frame, end_frame))
+  return True
+
+def validate_input_choices(chapter, events, events_dir):
+  """The ROM tracks one deadline, accepted target and wrong mask per move."""
+  decision = None
+  for event in events:
+    if event.type != 'direction_generic':
+      continue
+    if not chapter.framestart <= event.framestart < event.frameend <= chapter.frameend:
+      raise ValueError('%s: direction outside its chapter or shorter than a frame' % chapter.name)
+    if (chapter.result != 'playchapter' or event.result != 'playchapter'
+        or event.resultname == 'none' or is_death_chapter(events_dir, event.resultname)):
+      raise ValueError('%s: moves require a playable success target and chapter failure target' % chapter.name)
+    choice = (event.framestart, event.frameend, event.resultname, event.arg1)
+    if decision is not None and decision != choice:
+      raise ValueError('%s: all alternatives must share timing, target and wrong_mask' % chapter.name)
+    decision = choice
+
 
 def writeEventFile(events, options):
   chapterLabel = options.get('chapterlabel')
@@ -416,7 +456,9 @@ def writeEventFile(events, options):
     scriptFile.write("    sep #$20\n")
     scriptFile.write("    lda #%d\n" % scene_idx)
     scriptFile.write("    sta.w GLOBAL.currentScene\n")
-    scriptFile.write("    rep #$20\n\n")
+    scriptFile.write("    rep #$20\n")
+    scriptFile.write("    lda #%d\n" % scene_idx)
+    scriptFile.write("    sta.w GLOBAL.sceneRow\n\n")
 
   scriptFile.write("    DIE\n")
   scriptFile.close()
@@ -427,79 +469,39 @@ def writeEventFile(events, options):
   except IOError:
     logging.error('unable to access output file %s/chapter.data.' % chapterFolder)
     sys.exit(1)
-  # Rule A: game_over chapters → playchapter to continue_screen
-  # Rule B: death chapters → route through their scene's game_over chapter
   events_dir = os.path.dirname(options.get('infile'))
-  if chapterLabel.endswith('_game_over'):
-    for event in events:
-      if event.type == 'chapter' and event.result == 'lastcheckpoint':
-        event.result = 'playchapter'
-        event.resultname = 'continue_screen'
-  else:
-    prefix = chapterLabel.split('_')[0]
-    game_over_xml = os.path.join(events_dir, '%s_game_over.xml' % prefix)
-    if os.path.exists(game_over_xml):
-      for event in events:
-        if event.type == 'chapter' and event.result == 'lastcheckpoint' and event.resultname == 'none':
-          event.resultname = '%s_game_over' % prefix
-
-  # Pre-pass: hide duplicate arrows for overlapping correct-direction events.
-  # Among visible-arrow direction events that share overlapping time windows,
-  # keep the arrow only on the first event and hide the rest (bit 1 of arg1).
-  visible_dir_events = []
-  for event in events:
-    if event.type == 'direction_generic':
-      # Skip events whose arrows are already hidden (attract mode bit 0, or explicit bit 1)
-      if int(event.arg1) & 1:
-        continue
-      # Skip death-trap directions (their arrows will be hidden in the write loop)
-      is_death = False
-      if event.result in ('lastcheckpoint', 'restartchapter'):
-        is_death = True
-      elif event.result == 'playchapter' and event.resultname != 'none':
-        is_death = is_death_chapter(events_dir, event.resultname)
-      if is_death:
-        continue
-      sf = min(0xFFFF, max(0, event.framestart - chapterEvent.framestart))
-      ef = min(0xFFFF, max(0, event.frameend - chapterEvent.framestart))
-      visible_dir_events.append((event, sf, ef))
-  for i, (evt_i, sf_i, ef_i) in enumerate(visible_dir_events):
-    for j in range(i):
-      evt_j, sf_j, ef_j = visible_dir_events[j]
-      if sf_j < ef_i and sf_i < ef_j:  # intervals overlap
-        evt_i.arg1 = str(int(evt_i.arg1) | 2)
-        break
-
-  dataFile.write("%s.events:\n" % chapterLabel)
+  visible_prompts = []
+  records = []
   for event in events:
     result = event.result
     resultname = event.resultname
     startframe = min(0xFFFF, max(0, event.framestart - chapterEvent.framestart))
     endframe = min(0xFFFF, max(0, event.frameend - chapterEvent.framestart))
     arg1_val = event.arg1
-    if event.type == 'direction_generic':
-      # Hide arrow for death-trap directions (target chapter has lastcheckpoint result)
-      hide_arrow = False
-      if event.result in ('lastcheckpoint', 'restartchapter'):
-        hide_arrow = True
-      elif event.result == 'playchapter' and event.resultname != 'none':
-        hide_arrow = is_death_chapter(events_dir, event.resultname)
-      if hide_arrow:
+    if event.type == 'direction_generic' and event.arg0 != '0' and not (int(arg1_val) & 2):
+      if not select_prompt(events_dir, visible_prompts, result, resultname, startframe, endframe):
         arg1_val = str(int(arg1_val) | 2)
-    dataFile.write("    .dw Event.%s.CLS.PTR, $%04x, $%04x, EventResult.%s, %s, %s, %s\n" % (event.type, startframe, endframe, result, resultname, event.arg0, arg1_val))
+    records.append((event.type, startframe, endframe, result, resultname, event.arg0, arg1_val))
+
+  # The chapter's final argument caps overlap skipping in Msu1.playVideo.
+  # Zero means no prompts. Adding one also protects prompts starting on frame 0.
+  skip_limit = min((start + 1 for _, _, start, _ in visible_prompts), default=0)
+  dataFile.write("%s.events:\n" % chapterLabel)
+  for record in records:
+    if record[0] == 'chapter':
+      record = (*record[:-1], skip_limit)
+    dataFile.write("    .dw Event.%s.CLS.PTR, $%04x, $%04x, EventResult.%s, %s, %s, %s\n" % record)
   dataFile.write("    .dw 0\n")
   dataFile.close()
 
 
 def parseEvents(options):
   try:
-    xmlFile = open(options.get('infile'), 'rb')
+    with open(options.get('infile'), 'rb') as xmlFile:
+      xmlDom = xml.dom.minidom.parseString(xmlFile.read())
   except IOError:
-    logging.error('unable to find input xml file %s.' % options.get('infile'))
+    logging.error('unable to read input xml file %s.' % options.get('infile'))
     sys.exit(1)
-  
-  try:
-    xmlDom = xml.dom.minidom.parseString(xmlFile.read())
   except xml.parsers.expat.ExpatError:
     logging.error('unable to parse xml file %s.' % options.get('infile'))
     sys.exit(1)
@@ -510,10 +512,8 @@ def parseEvents(options):
     for event in chapter.getElementsByTagName('event'):
       eventList.append(Event(event, options))
 
-  # Do NOT sort by framestart — XML order must be preserved.
-  # DirkSimple marks direction-1 as the correct input.  Sorting by
-  # framestart can reorder events so a death-direction appears first,
-  # causing the overlap pre-pass to hide the correct arrow.
+  # XML order breaks ties between equivalent prompts.
+  validate_input_choices(eventList[0], eventList, os.path.dirname(options.get('infile')))
   return eventList
 
 
@@ -561,14 +561,14 @@ class Event():
     self.arg2 = '0'
 
     timeline = self.__getImmediateChildByTagName(domElement, 'timeline')
-    self.timestart = self.__parseTime(timeline.getElementsByTagName('timestart'))    
-    self.timeend = self.__parseTime(timeline.getElementsByTagName('timeend'))
-    
+    start = self.__getImmediateChildByTagName(timeline, 'timestart') or None
+    end = self.__getImmediateChildByTagName(timeline, 'timeend') or None
+    self.timestart = timestamp_ms(start)
+    self.timeend = timestamp_ms(end)
     self.duration = max(0, self.timeend - self.timestart)
+    self.framestart = playback_frame(start, self.fps)
+    self.frameend = playback_frame(end, self.fps)
 
-    self.framestart = self.__msToFrame(self.timestart)
-    self.frameend = self.__msToFrame(self.timeend)
-            
     resultparent = self.__getImmediateChildByTagName(domElement, 'result')
     if False != resultparent:
       result = [result for result in resultparent.childNodes if result.nodeType == result.ELEMENT_NODE].pop()
@@ -595,10 +595,6 @@ class Event():
     self.result = self.__sanitizeName(self.result)
     self.resultname = self.__sanitizeName(self.resultname)
 
-    if len(self.type) > 13:
-      logging.warning("WARNING: Event type '%s' exceeds 13 characters! This may cause assembler symbol overflow." % self.type)
-        
-
   def __getImmediateChildByTagName(self, domElement, childName):
     try:
       return [child for child in domElement.getElementsByTagName(childName) if child.parentNode == domElement].pop()
@@ -606,24 +602,8 @@ class Event():
       return False
 
 
-  def __parseTime(self, nodeList):
-    timeVal = 0
-    if len(nodeList) > 0:
-      domElement = nodeList.pop()
-      try:
-        timeVal = int(domElement.getAttribute('min')) * 60 * 1000 + int(domElement.getAttribute('second')) * 1000 + int(domElement.getAttribute('ms'))
-      except ValueError:
-        logging.error( 'Invalid time attribute(s) encountered in chapter xml.')
-        sys.exit(1)
-    return timeVal
-
-
-  def __msToFrame(self, time):
-    return int(time * float(self.fps * 0.001))
-
-
   def toString(self):
-    return "EVENT Event.%s $%04x $%04x EventResult.%s EventTarget.%s" % (self.type, self.__msToFrame(self.timestart), self.__msToFrame(self.timeend), self.result, self.resultname)
+    return "EVENT Event.%s $%04x $%04x EventResult.%s EventTarget.%s" % (self.type, self.framestart, self.frameend, self.result, self.resultname)
 
   def __sanitizeName(self, name):
     return name.replace('-', '_')
@@ -650,10 +630,14 @@ class Event():
     }
 
     if self.type == 'direction':
-      if 'type' in self.parameters:
-        direction = self.parameters['type']
-        if direction in direction_lut:
-          self.arg0 = direction_lut[direction]
+      direction = self.parameters['type']
+      self.arg0 = direction_lut[direction]
+      # High bits are wrong SNES inputs. Reserve the low bits for prompt flags.
+      wrong = int(self.parameters.get('wrong_mask', 0))
+      correct = INPUT_MASK['hands' if direction == 'action' else direction]
+      if wrong & ~sum(INPUT_MASK.values()) or wrong & correct:
+        raise ValueError('Invalid wrong_mask for %s: %s' % (direction, wrong))
+      self.arg1 = str(wrong)
       self.type = 'direction_generic'
     elif self.type in room_transition_lut:
       self.arg0 = room_transition_lut[self.type]

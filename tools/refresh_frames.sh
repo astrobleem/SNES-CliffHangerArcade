@@ -1,5 +1,6 @@
 #!/bin/bash
-cd /mnt/e/gh/SNES-SuperDragonsLairArcade
+set -euo pipefail
+cd "$(dirname "$0")/.."
 
 count=0
 for d in data/chapters/*/; do

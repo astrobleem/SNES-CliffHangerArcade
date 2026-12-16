@@ -1,10 +1,6 @@
 .include "src/config/config.inc"
 
 .struct vars
-    bg.dashboard ds 4
-    sprite.dashboard ds 4
-    sprite.steeringWheel ds 4
-    hasDash dw 
     brightness ds 4
 .endst
 		 
@@ -24,4 +20,11 @@
 .base BSL
 .bank 0 slot 0
 
-
+; Each move in game.lua has one input window. Alternative buttons share the
+; same destination and deadline. These words belong to the active chapter.
+.ramsection "chapter input" bank 0 slot 1
+GLOBAL.moveDeadline dw
+GLOBAL.moveChoices dw
+GLOBAL.acceptedTarget dw
+GLOBAL.moveFailed dw
+.ends

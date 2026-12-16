@@ -1,18 +1,25 @@
 <chapter name="hway_move25">
 	<timeline>
-		<timestart min="12" second="27" ms="514" frame="22403" />
-		<timeend min="12" second="28" ms="215" frame="22424" />
+		<timestart min="12" second="27" ms="547" frame="22404" />
+		<timeend min="12" second="28" ms="514" frame="22433" />
 	</timeline>
 	<params />
 	<macros />
 	<events>
+		<event type="checkpoint">
+			<timeline>
+				<timestart min="12" second="27" ms="547" frame="22404" />
+			</timeline>
+			<result><none name="hway_move19" /></result>
+		</event>
 		<event type="direction" automacro="direction">
 			<timeline>
-				<timestart min="12" second="27" ms="514" frame="22403" />
-				<timeend min="12" second="28" ms="515" frame="22433" />
+				<timestart min="12" second="27" ms="547" frame="22404" />
+				<timeend min="12" second="28" ms="514" frame="22433" />
 			</timeline>
 			<params>
 				<str key="type" value="right" />
+				<int key="wrong_mask" value="32896" />
 			</params>
 			<result><playchapter name="hway_move26" /></result>
 		</event>

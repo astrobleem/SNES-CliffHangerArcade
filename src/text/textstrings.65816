@@ -8,7 +8,7 @@ T_EXCP_exception:
     .dw $42
     .db TC_sub
     .dw T_EXCP_starLine.PTR
-    .db "a fatal error has occured!",TC_brk
+    .db "A fatal error occurred.",TC_brk
     .db TC_sub
     .dw T_EXCP_starLine.PTR
     .db "error-message:"
@@ -16,9 +16,13 @@ T_EXCP_exception:
     .dw $1c2
     .db TC_sub
     .dw T_EXCP_starLine.PTR
-    .db "Data access errors may be",TC_brk
-    .db "caused by slow storage media",TC_brk
-    .db "or bad and/or missing files.",TC_brk,
+    .db "Error ",TC_hToS
+    .dw excErr
+    .db excErr>>16,1,"  PC ",TC_hToS
+    .dw excPc
+    .db excPc>>16,2,TC_brk
+    .db "Include this screen when",TC_brk
+    .db "reporting the problem.",TC_brk
     .db TC_sub
     .dw T_EXCP_starLine.PTR
     .db TC_end
@@ -285,15 +289,14 @@ T_EXCP_E_Msu1NotPresent:
 T_EXCP_E_Msu1FileNotPresent:
 	.db TC_pos
 	.dw $102
-	.db "Found Msu1 hardware, but",TC_brk
-	.db "valid Msu1 data-file is",TC_brk
-	.db "missing.",TC_end
+	.db "MSU-1 file missing or",TC_brk
+	.db "header does not match ROM.",TC_end
 
 T_EXCP_E_Msu1SeekTimeout:
 	.db TC_pos
 	.dw $102
-	.db "Timeout while seeking to",TC_brk
-	.db "adress in Msu1 data-file.",TC_end
+	.db "MSU-1 data seek timed out.",TC_brk
+	.db "Check card and MSU file.",TC_end
 
 T_EXCP_E_Msu1InvalidFrameRequested:
 	.db TC_pos
@@ -470,7 +473,7 @@ T_EXCP_E_Msu1InvalidChapter:
 	.dw $102
 	.db "Video chapter ",TC_hToS
 	.dw excArgs
-	.db excArgs>>16,1,TC_brk
+	.db excArgs>>16,2,TC_brk
 	.db "is invalid.",TC_end
 
 T_EXCP_E_Msu1AudioSeekTimeout:
@@ -685,8 +688,8 @@ T_EXCP_E_ScoreTest:
 
 T_hallOfFame:
 	.db TC_pos
-	.dw $11
-	.db " HALL OF FAME",TC_brk
+	.dw $1A9
+	.db " HALL OF FAME",TC_brk,TC_brk
 	.db TC_end
 
 T_highScore:
@@ -704,8 +707,8 @@ T_highScore:
 
 T_title:
 	.db TC_pos
-	.dw $306
-	.db "(C)1983 Cinematronics"
+	.dw $303
+	.db "(C)1983 Stern Electronics"
 	.db TC_pos
 	.dw $320
 	.db "ported by: astrobleem & d4s 2026",TC_end
@@ -740,13 +743,19 @@ T_dreck:
 
 T_scoreEntry:
     .db TC_pos
-    .dw $11
-    .db "Enter name:",TC_brk,TC_brk
+    .dw $1A9
+    .db "ENTER INITIALS"
+    .db TC_pos
+    .dw $229
+    .db "D-PAD   LETTER"
+    .db TC_pos
+    .dw $269
+    .db "A NEXT  B BACK"
     .db TC_end
 
 T_scoreEntryName:
     .db TC_pos
-    .dw $41
+    .dw $1EA
     .db TC_dSub
     .dw GLOBAL.CORE.STRING.argument.0
     .db GLOBAL.CORE.STRING.argument.0>>16
@@ -852,23 +861,23 @@ T_menu_main_credits:
 
 T_continue:
     .db TC_pos
-    .dw $14B
+    .dw $10B
     .db "CONTINUE?"
     .db TC_pos
-    .dw $1CF
+    .dw $16F
     .db TC_dToS
     .dw GLOBAL.CORE.STRING.argument.0
     .db GLOBAL.CORE.STRING.argument.0>>16,1
     .db TC_pos
-    .dw $24A
+    .dw $1CA
     .db "CREDITS: ",TC_dToS
     .dw GLOBAL.credits
     .db GLOBAL.credits>>16,1
     .db TC_pos
-    .dw $30A
+    .dw $247
     .db "SELECT:INSERT COIN"
     .db TC_pos
-    .dw $32B
+    .dw $289
     .db "START:CONTINUE"
     .db TC_end
 
@@ -891,14 +900,14 @@ T_sceneName.8:
 
 T_pause:
     .db TC_pos
-    .dw $0046
+    .dw $0086
     .db "====== PAUSED ======"
     .db TC_pos
-    .dw $0081
+    .dw $00C1
     .db "SCENE: ",TC_iSub
     .dw GLOBAL.pauseSceneNameIdx
     .db TC_pos
-    .dw $00E1
+    .dw $0101
     .db "SCORE:",TC_dToS
     .dw GLOBAL.CORE.STRING.argument.0
     .db GLOBAL.CORE.STRING.argument.0>>16,2
@@ -906,15 +915,18 @@ T_pause:
     .dw GLOBAL.CORE.STRING.argument.1
     .db GLOBAL.CORE.STRING.argument.1>>16,1
     .db TC_pos
-    .dw $0121
+    .dw $0141
     .db "CREDITS:",TC_dToS
     .dw GLOBAL.credits
     .db GLOBAL.credits>>16,1
     .db TC_pos
     .dw $01A1
-    .db "------ DEBUG ------"
+    .db "A HANDS    B FEET"
     .db TC_pos
     .dw $01E1
+    .db "START RESUME   SELECT COIN"
+    .db TC_pos
+    .dw $0261
     .db "CHAPTER:",TC_hToS
     .dw GLOBAL.CORE.STRING.argument.2
     .db GLOBAL.CORE.STRING.argument.2>>16,2
@@ -922,6 +934,20 @@ T_pause:
     .dw GLOBAL.currentFrame
     .db GLOBAL.currentFrame>>16,2
     .db TC_end
+
+T_gameOver:
+    .db TC_pos
+    .dw $1AB
+    .db "FINAL SCORE"
+    .db TC_pos
+    .dw $20C
+    .db TC_dToS
+    .dw GLOBAL.CORE.STRING.argument.0
+    .db GLOBAL.CORE.STRING.argument.0>>16,2
+    .db "000"
+    .db TC_pos
+    .dw $26B
+    .db "A OR START",TC_end
 
 ;used to check maximum valid string id
 T_max:

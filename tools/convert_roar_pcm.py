@@ -1,53 +1,27 @@
 #!/usr/bin/env python3
-"""Convert a WAV to MSU-1 PCM format at track 900 (splash screen sound effect)."""
-import subprocess, os, sys
-from paths import FFMPEG, PROJECT_ROOT, BUILD_DIR as _BUILD_DIR, DISTRIBUTION, wsl_to_windows as to_win_path
+"""Convert the bundled splash sound into MSU-1 audio track 900."""
 
-INPUT_WAV = str(PROJECT_ROOT / "data" / "sounds" / "loud_thunder.wav")
-STEREO_WAV = str(PROJECT_ROOT / "data" / "sounds" / "loud_thunder_msu1.wav")
-TRACK_NUM = 900
-BUILD_DIR = str(_BUILD_DIR)
-SFC_DIR = str(DISTRIBUTION)
-BASE_NAME = "CliffHangerArcade"
+import os
+import subprocess
 
-# Step 1: Ensure 44100Hz stereo 16-bit WAV
-print(f"Converting {INPUT_WAV} to 44100Hz stereo...")
-r = subprocess.run([
-    FFMPEG, "-y", "-i", to_win_path(INPUT_WAV),
-    "-ar", "44100", "-ac", "2", "-sample_fmt", "s16",
-    "-f", "wav", to_win_path(STEREO_WAV)
-], capture_output=True, text=True, timeout=30)
+from paths import BUILD_DIR, DISTRIBUTION, FFMPEG, PROJECT_ROOT, wsl_to_windows
 
-if r.returncode != 0:
-    print(f"ffmpeg error: {r.stderr[-300:]}")
-    sys.exit(1)
 
-wav_size = os.path.getsize(STEREO_WAV)
-print(f"Stereo WAV: {wav_size} bytes")
+def generate_thunder():
+    source = PROJECT_ROOT / 'data' / 'sounds' / 'loud_thunder.wav'
+    # A Windows ffmpeg.exe launched from WSL needs a drive path. Native
+    # Linux FFmpeg must keep /mnt/... paths intact.
+    path = wsl_to_windows(source) if os.name == 'posix' and FFMPEG.lower().endswith('.exe') else str(source)
+    audio = subprocess.check_output([
+        FFMPEG, '-v', 'error', '-nostdin', '-i', path, '-vn',
+        '-ar', '44100', '-ac', '2', '-f', 's16le', 'pipe:1',
+    ], timeout=30)
+    if not audio or len(audio) % 4:
+        raise ValueError('Invalid stereo audio for splash track')
+    for folder in (BUILD_DIR, DISTRIBUTION):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'CliffHangerArcade-900.pcm').write_bytes(b'MSU1' + bytes(4) + audio)
 
-# Step 2: Wrap with MSU1 header (find "data" chunk in WAV, add MSU1 + loop point)
-MSU1_MAGIC = b"MSU1"
-LOOP_START = 0  # no loop
 
-# Find the "data" chunk offset (not always at 44 if ffmpeg adds LIST/INFO chunks)
-with open(STEREO_WAV, "rb") as f:
-    wav_data = f.read()
-data_offset = wav_data.find(b"data")
-if data_offset < 0:
-    print("ERROR: no 'data' chunk found in WAV")
-    sys.exit(1)
-audio_offset = data_offset + 8  # skip "data" + 4-byte size
-print(f"WAV 'data' chunk at offset {data_offset}, audio starts at {audio_offset}")
-
-pcm_filename = f"{BASE_NAME}-{TRACK_NUM}.pcm"
-for out_dir in [BUILD_DIR, SFC_DIR]:
-    pcm_path = os.path.join(out_dir, pcm_filename)
-    os.makedirs(out_dir, exist_ok=True)
-    with open(pcm_path, "wb") as outf:
-        outf.write(MSU1_MAGIC)
-        outf.write(LOOP_START.to_bytes(4, "little"))
-        outf.write(wav_data[audio_offset:])
-    pcm_size = os.path.getsize(pcm_path)
-    print(f"Wrote {pcm_path} ({pcm_size} bytes)")
-
-print("Done! Thunder PCM at track 900.")
+if __name__ == '__main__':
+    generate_thunder()

@@ -1,7 +1,7 @@
 <chapter name="gtwy_move06">
 	<timeline>
 		<timestart min="3" second="5" ms="519" frame="5560" />
-		<timeend min="3" second="6" ms="854" frame="5600" />
+		<timeend min="3" second="6" ms="853" frame="5600" />
 	</timeline>
 	<params />
 	<macros />

@@ -1,7 +1,7 @@
   SCRIPT hall_of_fame
 
-  .def objMsu1 hashPtr.5
-  .def fame.waitStart this._tmp+0
+  ; The first four bytes hold the saved IRQ coordinates.
+  .def fame.waitStart this._tmp+8
   lda.w #OBJECT.PROPERTIES.isChapter
   jsr abstract.Iterator.setProperties
   jsr abstract.Iterator.killOthers
@@ -12,11 +12,6 @@
   lda.w #OBJID.Msu1
   jsr abstract.Iterator.kill.byId
 
-  NEW Msu1.audio.CLS.PTR objMsu1
-
-  lda.w #1
-  CALL Msu1.audio.playAudio.MTD objMsu1
-
   sep #$20
   lda.b #BGMODE_MODE_1 | BGMODE_PRIORITY_LAYER_3
   sta.w ScreenMode
@@ -26,16 +21,16 @@
   rep #$31
 
   NEW Brightness.CLS.PTR objFameBrightness
-  NEW Background.textlayer.16x16.CLS.PTR objFameText
+  NEW Background.textlayer.8x8.CLS.PTR objFameText
+  CALL Background.textlayer.8x8.useDarkText.MTD objFameText
   NEW Background.generic.CLS.PTR objBackground2 BG.LAYER.0 BG.hiscore.PTR
-
 
   lda #OBJID.Score
   ldx #sort.score.score
   jsr abstract.Sort.byId
 
   lda #T_hallOfFame.PTR
-  CALL Background.textlayer.16x16.print.MTD objFameText
+  CALL Background.textlayer.8x8.print.MTD objFameText
 
   jsr abstract.Iterator.reset
 
@@ -67,7 +62,7 @@
 
 	lda #T_highScore.PTR
 
-	CALL Background.textlayer.16x16.print.MTD objFameText
+	CALL Background.textlayer.8x8.print.MTD objFameText
 
 	bra -
 
@@ -78,7 +73,7 @@
   pla
   pla
 
-  CALL Background.textlayer.16x16.flush.MTD objFameText
+  CALL Background.textlayer.8x8.flush.MTD objFameText
 
   lda #BRIGHTNESS.FULL
   CALL Brightness.fadeTo.MTD objFameBrightness 
@@ -95,10 +90,7 @@
 
   jsr SavePC
 
-  CALL Msu1.audio.isDone.MTD objMsu1
-  bcc +
-	bra _exit
-+
+  ; Chapter PCM tracks belong to gameplay. The table has its own timer.
   ;30-second timeout (1800 frames at 60fps)
   lda.w FrameCounter
   sec
@@ -124,14 +116,21 @@ _exit:
 +++
 
   CALL Background.generic.kill.MTD objBackground2
-  CALL Background.textlayer.16x16.kill.MTD objFameText
-  CALL Msu1.audio.kill.MTD objMsu1
+  CALL Background.textlayer.8x8.kill.MTD objFameText
 
   lda.w #OBJECT.PROPERTIES.isHdma
   jsr abstract.Iterator.kill.byProperties
 
   jsr core.vram.init
   jsr core.cgram.clear
+
+  ; Remove any remaining video clipping before restoring the title screen.
+  sep #$20
+  stz.w colorAdditionSelect
+  stz.w window12Sel
+  stz.w windowObjSel
+  stz.w windowMainscreen
+  rep #$31
 
   ldx irq.buffer.x
   ldy irq.buffer.y

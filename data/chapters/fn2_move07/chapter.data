@@ -1,4 +1,5 @@
 fn2_move07.events:
-    .dw Event.chapter.CLS.PTR, $0000, $0034, EventResult.playchapter, fn2_death01, 93, 0
-    .dw Event.direction_generic.CLS.PTR, $0000, $0018, EventResult.playchapter, fn2_move08, JOY_DIR_LEFT, 0
+    .dw Event.chapter.CLS.PTR, $0000, $0031, EventResult.playchapter, fn2_death01, 93, 1
+    .dw Event.checkpoint.CLS.PTR, $0000, $0000, EventResult.none, fn2_move02, 0, 0
+    .dw Event.direction_generic.CLS.PTR, $0000, $0016, EventResult.playchapter, fn2_move08, JOY_DIR_LEFT, 32896
     .dw 0

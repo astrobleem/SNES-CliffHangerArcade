@@ -16,6 +16,16 @@
   ;Stop HDMA hardware and flush DMA queue (prevents stale DMA on real SD2SNES)
   jsr core.dma.resetHardware
 
+  ; An interrupted demo may still own a prompt sprite.
+  lda.w #OBJECT.PROPERTIES.isEvent
+  jsr abstract.Iterator.kill.byProperties
+
+  lda.w #OBJID.Pause
+  jsr abstract.Iterator.kill.byId
+  ; Msu1 owns VideoMask and both framebuffer allocations.
+  lda.w #OBJID.Msu1
+  jsr abstract.Iterator.kill.byId
+
   lda.w #OBJECT.PROPERTIES.isSprite
   jsr abstract.Iterator.kill.byProperties
 
@@ -28,12 +38,6 @@
   lda.w #OBJECT.PROPERTIES.isChapter
   jsr abstract.Iterator.setProperties
   jsr abstract.Iterator.killOthers
-
-  lda.w #OBJECT.PROPERTIES.isEvent
-  jsr abstract.Iterator.kill.byProperties
-
-  lda.w #OBJID.Msu1
-  jsr abstract.Iterator.kill.byId
 
   stz.w GLOBAL.sceneRow
   stz.w GLOBAL.gameMode
@@ -290,7 +294,7 @@ _title_screen.checkGameModes:
 _title_screen.modeHasCredits:
   dec a
   sta.w GLOBAL.credits
-  lda.w #SAMPLE.0.SAVEME
+  lda.w #SAMPLE.0.OK
   CALL Spc.SpcPlaySoundEffect.MTD objSpc
 
   ;cursor 0 = ARCADE MODE (only game mode)
@@ -324,16 +328,18 @@ _title_screen.optionsSelect:
   rts
 
 _title_screen.selectHighScores:
+  lda.w #SAMPLE.0.TECHNIQUE
+  CALL Spc.SpcPlaySoundEffect.MTD objSpc
+  ; Visiting the leaderboard never costs a credit or starts gameplay.
   lda.w #hall_of_fame
   sta.b menu.target
-  jmp _title_screen.startTransition
+  jmp _title_screen.startTransitionNoPause
 
 _title_screen.idleAttract:
-  stz.w GLOBAL.credits
-  ;kill existing Pause singleton so buttons don't clash in attract mode
-  lda.w #OBJID.Pause
-  jsr abstract.Iterator.kill.byId
-  lda.w #hall_of_fame
+  ; Reuse the first scene without taking a credit or enabling Pause.
+  lda #1
+  sta.w GLOBAL.gameMode
+  lda.w #level1
   sta.b menu.target
   jmp _title_screen.startTransitionNoPause
 
@@ -490,8 +496,13 @@ _title_screen.noPalKill:
 ;--- Draw the current menu screen ---
 _title_screen.drawMenu:
   CALL Background.textlayer.8x8.clear.MTD objText
+  ; Sound Test and Scene Select use the byline rows for controls.
+  lda.b menu.state
+  cmp #2
+  bcs +
   lda #T_title.PTR
   CALL Background.textlayer.8x8.print.MTD objText
++
 
   ;select menu string based on state
   lda.b menu.state

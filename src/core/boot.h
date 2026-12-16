@@ -27,8 +27,8 @@ GLOBAL.credits					dw
 GLOBAL.lastCheckpoint		dw
 GLOBAL.currentScene			db
 GLOBAL.pauseSceneNameIdx	dw
-GLOBAL.sceneRow					dw	;current grid row (0-12) for random scene selection
-GLOBAL.gameMode					dw	;0=Arcade, 1=Boss Rush, 2=Oops All Traps
+GLOBAL.sceneRow					dw	;one-based scene number, also index of the next scene
+GLOBAL.gameMode					dw	;0=playing, 1=title demonstration
 VARS_end							ds 0
 .ends
 

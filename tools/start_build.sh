@@ -1,14 +1,15 @@
 #!/bin/bash
 # Start build in background with logging
 
-cd /mnt/e/gh/SNES-SuperDragonsLairArcade
+set -euo pipefail
+cd "$(dirname "$0")/.."
 
 # Clean first
 make clean
 
-# Start build with superfamiconv in background
+# Start build in the checkout in background
 # Use disown to prevent process from being killed when script exits
-USE_SUPERFAMICONV=1 make > build.log 2>&1 &
+make -j"${JOBS:-4}" > build.log 2>&1 &
 BUILD_PID=$!
 disown $BUILD_PID
 

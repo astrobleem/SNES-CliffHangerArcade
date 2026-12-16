@@ -1,14 +1,14 @@
 <chapter name="csno_start_alive">
 	<timeline>
-		<timestart min="0" second="0" ms="0" />
-		<timeend min="0" second="0" ms="0" />
+		<timestart min="0" second="51" ms="618" frame="1547" />
+		<timeend min="1" second="0" ms="60" frame="1800" />
 	</timeline>
 	<params />
 	<macros />
 	<events>
 		<event type="start_alive">
 			<timeline>
-				<timestart min="0" second="0" ms="0" />
+				<timestart min="0" second="51" ms="618" frame="1547" />
 			</timeline>
 		</event>
 	</events>

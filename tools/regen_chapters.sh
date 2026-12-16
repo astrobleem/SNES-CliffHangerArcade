@@ -1,14 +1,5 @@
-#!/bin/bash
-# Regenerate chapter include files from XML events
-cd /mnt/e/gh/SNES-SuperDragonsLairArcade
-
-# Clear stale includes
-rm -f data/chapters/chapter.include data/chapters/chapter_data.include
-
-# Re-run xmlsceneparser on all XMLs
-for xml in data/events/*.xml; do
-    python3 tools/xmlsceneparser.py -infile "$xml" -outfolder data/chapters 2>/dev/null
-done
-
-echo "Done. Include file line counts:"
-wc -l data/chapters/chapter.include data/chapters/chapter_data.include
+#!/usr/bin/env bash
+# Rebuild assembly tables from XML, retaining extracted audio and video.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+make -B -j"${JOBS:-4}" chapters

@@ -14,6 +14,8 @@ textlayerFontBuffer ds $600
 
   jsr _allocateMemory
 
+  lda #_textlayerFontPal
+  sta.b this.fontPalette
   jsr _uploadFont
 
   jsr core.string.reset
@@ -45,14 +47,21 @@ _allocateMemory:
 
   jsr abstract.Background.allocateMemory
 
-  ;force palette 7 (CGRAM $38): BG3 is 2BPP, so palette N = CGRAM byte N*8 (not N*32).
-  ;Palette 7 at $38-$3F avoids video palettes 0-1. Text layer must be created LAST
-  ;so its play DMA queues after BGs and wins.
+  ; BG3 addresses 4 colors per palette. Use the allocation when available
+  ; (score screens reserve it before the artwork), or overlay palette 7
+  ; when the video or title already occupies the full color range.
   rep #$31
+  lda.b animation.palette.id
+  and #$ff
+  beq +
+    lda.b animation.palette.start
+    cmp #$40
+    bcc ++
++
   lda #$38
   sta.b animation.palette.start
+++ lsr a
   sep #$20
-  lda #$1C                       ;palette 7 = startid $1C (bits 10-12 of tilemap)
   sta.b animation.palette.startid
 
   plp
@@ -83,7 +92,7 @@ _uploadFont:
   lda #DMA_TRANSFER.CGRAM
   pha
 
-  pea _textlayerFontPal
+  pei (this.fontPalette)
   lda.b #:_textlayerFontPal
   pha
   rep #$31
@@ -103,6 +112,10 @@ _textlayerFontPal:
   .dw $0000   ;color 2: black background (opaque)
   .dw $0000   ;color 3: unused
 _textlayerFontPal.end:
+
+; The casino scoreboard is printed over a light parchment panel.
+_scoreFontPal:
+  .dw $0000, $2043, $0000, $0000
 
 _stringToTilemap:
   php
@@ -137,14 +150,13 @@ _stringToTilemap:
   rts
 
   METHOD play
-  ;re-upload font palette to CGRAM $38 every frame. Text layer must be in the highest
-  ;OopStack slot (created last) so its DMA queues after any BG palette DMA and wins.
+  ; Video and title overlays refresh the text palette after background DMA.
   php
   sep #$20
   tsx
   lda #DMA_TRANSFER.CGRAM
   pha
-  pea _textlayerFontPal
+  pei (this.fontPalette)
   lda.b #:_textlayerFontPal
   pha
   rep #$31
@@ -178,6 +190,12 @@ _stringToTilemap:
   jsr abstract.Background.uploadTilemap
   rts
 
-  CLASS Background.textlayer.8x8 clear print flush
+  METHOD useDarkText
+  rep #$31
+  lda #_scoreFontPal
+  sta.b this.fontPalette
+  rts
+
+  CLASS Background.textlayer.8x8 clear print flush useDarkText
 .ends	
 	

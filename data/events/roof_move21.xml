@@ -1,18 +1,25 @@
 <chapter name="roof_move21">
 	<timeline>
-		<timestart min="8" second="28" ms="942" frame="15253" />
-		<timeend min="8" second="29" ms="510" frame="15270" />
+		<timestart min="8" second="29" ms="576" frame="15272" />
+		<timeend min="8" second="30" ms="276" frame="15293" />
 	</timeline>
 	<params />
 	<macros />
 	<events>
+		<event type="checkpoint">
+			<timeline>
+				<timestart min="8" second="29" ms="576" frame="15272" />
+			</timeline>
+			<result><none name="roof_move18" /></result>
+		</event>
 		<event type="direction" automacro="direction">
 			<timeline>
-				<timestart min="8" second="28" ms="942" frame="15253" />
-				<timeend min="8" second="30" ms="277" frame="15293" />
+				<timestart min="8" second="29" ms="576" frame="15272" />
+				<timeend min="8" second="30" ms="276" frame="15293" />
 			</timeline>
 			<params>
 				<str key="type" value="down" />
+				<int key="wrong_mask" value="33152" />
 			</params>
 			<result><playchapter name="roof_move22" /></result>
 		</event>

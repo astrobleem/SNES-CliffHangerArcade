@@ -1,18 +1,25 @@
 <chapter name="cstl_move11">
 	<timeline>
-		<timestart min="14" second="32" ms="406" frame="26146" />
-		<timeend min="14" second="40" ms="447" frame="26387" />
+		<timestart min="14" second="32" ms="405" frame="26146" />
+		<timeend min="14" second="40" ms="446" frame="26387" />
 	</timeline>
 	<params />
 	<macros />
 	<events>
+		<event type="checkpoint">
+			<timeline>
+				<timestart min="14" second="32" ms="405" frame="26146" />
+			</timeline>
+			<result><none name="cstl_move09" /></result>
+		</event>
 		<event type="direction" automacro="direction">
 			<timeline>
-				<timestart min="14" second="32" ms="406" frame="26146" />
-				<timeend min="14" second="33" ms="407" frame="26176" />
+				<timestart min="14" second="32" ms="405" frame="26146" />
+				<timeend min="14" second="33" ms="406" frame="26176" />
 			</timeline>
 			<params>
 				<str key="type" value="right" />
+				<int key="wrong_mask" value="32896" />
 			</params>
 			<result><playchapter name="scene_router" /></result>
 		</event>
