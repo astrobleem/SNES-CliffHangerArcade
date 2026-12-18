@@ -2,6 +2,10 @@
 
 An NTSC SNES port built on the Super Dragon’s Lair Arcade and [Super Road Blaster](https://github.com/snesdev0815/SNES-SuperRoadBlaster) engines. The ROM drives an MSU-1 video stream and separate PCM tracks. Supply your own Cliff Hanger video and audio.
 
+## Download the ROM
+
+[**Download CliffHangerArcade.sfc**](https://github.com/astrobleem/SNES-CliffHangerArcade/releases/download/rom-v0.1/CliffHangerArcade.sfc) · [Release notes](https://github.com/astrobleem/SNES-CliffHangerArcade/releases/tag/rom-v0.1)
+
 **Already using the eight-scene conversion from `31b9abb` or its seek fix?** Replace only `CliffHangerArcade.sfc`. Keep your MSU, PCM tracks and saves. Earlier conversions with different clip boundaries still need a one-time rebuild using the current converter.
 
 ## Getting started
