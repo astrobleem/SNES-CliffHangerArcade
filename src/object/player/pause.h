@@ -11,7 +11,6 @@
   creditsShown dw
   textlayer ds 4
   screenMode.saved db
-  sprites.saved db
 .endst
 
 ;zp-vars

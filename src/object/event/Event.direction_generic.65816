@@ -4,8 +4,6 @@
 * with the appropriate sprite indicator. Direction mask is passed at runtime.
 */
 .include "src/object/event/Event.direction_generic.h"
-.include "src/object/sprite/down_arrow.h"
-.include "src/object/sprite/up_arrow.h"
 
 .section "Event.direction_generic"
 
@@ -16,9 +14,6 @@
   rep #$31
 
   jsr Event.template.initCommon
-
-  lda #oopCreateNoPtr
-  sta this.sprite+2
 
   lda OBJECT.CALL.ARG.5,s
   sta this.direction
@@ -34,117 +29,32 @@
   sta this.wrongMask
   lda OBJECT.CALL.ARG.6,s
   and #$0002
-  beq _createArrows
-    rts
-_createArrows:
-  NEW Player.CLS.PTR event.player
-
-  ;choose assets and positioning based on direction mask
-  lda this.direction
-  bne _direction_hasDir
-    jmp ++++                  ;skip arrow creation if direction=0 (attract mode)
-_direction_hasDir:
-  cmp #JOY_BUTTON_A
-  bne _not_hands
-    ;hands action — show hands icon near bottom of screen
-    NEW Hands_icon.CLS.PTR this.sprite 120 360
-    lda #120
-    sta this.promptX
-    lda #140
-    sta this.promptY
-    lda event.endFrame
-    CALL Hands_icon.reset.MTD this.sprite 120 360
-    jmp ++++
-_not_hands:
-  cmp #JOY_BUTTON_B
-  bne _not_feet
-    ;feet action — show feet icon near bottom of screen
-    NEW Feet_icon.CLS.PTR this.sprite 120 360
-    lda #120
-    sta this.promptX
-    lda #140
-    sta this.promptY
-    lda event.endFrame
-    CALL Feet_icon.reset.MTD this.sprite 120 360
-    jmp ++++
-_not_feet:
-  cmp #JOY_DIR_LEFT
+  sta this.hidden
   beq +
-  cmp #JOY_DIR_DOWN
-  bne _notDown
-    jmp ++
-_notDown:
-  cmp #JOY_DIR_UP
-  bne _skip_up_check
-    jmp +++
-_skip_up_check:
-        NEW Right_arrow.CLS.PTR this.sprite 160 300
-        lda #160
-        sta this.promptX
-        lda #80
-        sta this.promptY
-        lda event.endFrame
-        CALL Right_arrow.reset.MTD this.sprite 160 300
-        jmp ++++
-  ;left arrow assets
-+ NEW Left_arrow.CLS.PTR this.sprite 60 300
-  lda #60
-  sta this.promptX
-  lda #80
-  sta this.promptY
-  lda event.endFrame
-  CALL Left_arrow.reset.MTD this.sprite 60 300
-  jmp ++++
-
-  ;down arrow assets
-++ NEW Down_arrow.CLS.PTR this.sprite 110 300
-  lda #110
-  sta this.promptX
-  lda #154
-  sta this.promptY
-  lda event.endFrame
-  CALL Down_arrow.reset.MTD this.sprite 110 300
-  jmp ++++
-
-  ;up arrow assets
-+++ NEW Up_arrow.CLS.PTR this.sprite 110 300
-  lda #110
-  sta this.promptX
-  lda #36
-  sta this.promptY
-  lda event.endFrame
-  CALL Up_arrow.reset.MTD this.sprite 110 300
-
-++++
+    rts
++ NEW Player.CLS.PTR event.player
   NEW Spc.CLS.PTR this.audio
   rts
 
   METHOD play
   rep #$31
-
   lda.w GLOBAL.acceptedTarget
   ora.w GLOBAL.moveFailed
+  ora.w moveHud.paused
+  ora.b this.hidden
   bne _play_done
-  lda this.sprite+2
-  cmp #oopCreateNoPtr
-  beq _play_done
   jsr Event.template.waitTimeline
   bcs _in_timeline
 _play_done:
   rts
 _in_timeline:
-  ; First active frame: show sprite + play sound
+  lda.b this.direction
+  ldx.b event.startFrame
+  ldy.b event.endFrame
+  jsr moveHud.show
   lda event.age
   cmp #1
   bne _past_first_frame
-    pei (this.promptY)
-    pei (this.promptX)
-    lda event.endFrame
-    ldx #this.sprite
-    ldy #Right_arrow.reset.MTD
-    jsr core.object.call
-    pla
-    pla
     lda.w #SAMPLE.0.TURN
     CALL Spc.SpcPlaySoundEffect.MTD this.audio
 _past_first_frame:
@@ -163,7 +73,7 @@ _past_first_frame:
     bcc _direction_done
     lda.b event.resultTarget
     sta.w GLOBAL.acceptedTarget
-    bra _direction_hide
+    bra _direction_hit
 _direction_input:
   ; game.lua tests explicit incorrect moves first. Irrelevant buttons
   ; (including credit and pause) do not settle the decision.
@@ -172,7 +82,7 @@ _direction_input:
   and this.wrongMask
   beq _direction_check
     sta.w GLOBAL.moveFailed
-    bra _direction_hide
+    jmp moveHud.miss
 _direction_check:
   jsr core.input.get.trigger
   and.w GLOBAL.moveChoices
@@ -181,23 +91,12 @@ _direction_check:
     sta.w GLOBAL.acceptedTarget
     lda #5                     ; scores are in thousands
     CALL Player.addToScore.MTD event.player
-_direction_hide:
-  lda #0
-  CALL Right_arrow.reset.MTD this.sprite 0 300
-  lda #oopCreateNoPtr
-  sta this.sprite+2
+_direction_hit:
+  jmp moveHud.good
 _direction_done:
   rts
 
   METHOD kill
-  rep #$31
-  ; Hide sprite singleton before dying (move offscreen so it doesn't linger)
-  lda this.sprite+2
-  cmp #oopCreateNoPtr
-  beq _kill_noSprite
-    lda #0
-    CALL Right_arrow.reset.MTD this.sprite 0 300
-_kill_noSprite:
   jmp Event.template.kill
 
   CLASS Event.direction_generic

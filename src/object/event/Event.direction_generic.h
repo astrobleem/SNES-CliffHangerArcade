@@ -1,12 +1,10 @@
 .include "src/config/config.inc"
 
 .struct vars
-  sprite ds 4
   audio ds 4
   direction dw
+  hidden dw
   wrongMask dw
-  promptX dw
-  promptY dw
 .endst
 
 ;zp-vars

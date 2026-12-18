@@ -6,7 +6,7 @@
 By default, play through Arcade mode. Add --scene N to launch just that scene
 using Scene Select. Scene 1 also tests deaths, retries and both Continue paths.
 
-Requires NumPy and Pillow. All actions use the controller. No laserdisc rip,
+Requires NumPy. All actions use the controller. No laserdisc rip,
 pre-encoded video, or edits to the ROM, save file or emulated RAM are needed.
 """
 import argparse
@@ -19,16 +19,83 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 import numpy as np
-from PIL import Image
+
+import move_hud as art
 
 from generate_playthrough_tests import GAME, SCENES, load_chapters, menu_keys, playback, symbols
 
-# libretro button ID, sprite origin and artwork for each visible cue.
+# libretro joypad IDs.
 PROMPTS = {
-    'JOY_DIR_LEFT': (6, 60, 80, 'left_arrow'), 'JOY_DIR_RIGHT': (7, 160, 80, 'right_arrow'),
-    'JOY_DIR_UP': (4, 110, 36, 'up_arrow'), 'JOY_DIR_DOWN': (5, 110, 154, 'down_arrow'),
-    'JOY_BUTTON_A': (8, 120, 140, 'hands'), 'JOY_BUTTON_B': (0, 120, 140, 'feet'),
+    'JOY_DIR_LEFT': 6, 'JOY_DIR_RIGHT': 7, 'JOY_DIR_UP': 4,
+    'JOY_DIR_DOWN': 5, 'JOY_BUTTON_A': 8, 'JOY_BUTTON_B': 0,
 }
+
+
+def rgb565(ink):
+    # Ignore Snes9x's additional low green bit, absent on the SNES.
+    colors = np.frombuffer(art.palettes(), '<u2').reshape(-1, 16)[ink]
+    return ((colors & 31) << 11) | ((colors & 992) << 1) | (colors >> 10)
+
+
+def cue_pixels(image):
+    # Each centered cue occupies at most 40x24. Keep the blank margins so
+    # an extra or half-erased sprite also fails the comparison.
+    pixels = np.zeros((24, 40), dtype='uint16')
+    left = (40 - len(image[0])) // 2
+    pixels[:, left:40-left] = rgb565(art.GOLD)[image]
+    return pixels
+
+
+CUES = {key: cue_pixels(art.arrow(turn)) for turn, key in enumerate(
+    ('JOY_DIR_UP', 'JOY_DIR_RIGHT', 'JOY_DIR_DOWN', 'JOY_DIR_LEFT'))}
+CUES['JOY_BUTTON_A'] = cue_pixels(art.fist())
+CUES['JOY_BUTTON_B'] = cue_pixels(art.boot())
+
+
+def meter(frame):
+    # Sample ink 2 from each mirrored tick in depletion order. Active ticks
+    # change from blue to red at four remaining. Spent ticks must stay dim.
+    row = frame[12] & 0xffdf
+    ticks = np.column_stack((row[100:68:-4], row[155:187:4])).ravel()
+    dim = rgb565(art.DIM)[2]
+    left = np.count_nonzero(ticks != dim)
+    active = rgb565(art.SKY if left >= 5 else art.RUBY)[2]
+    if not (np.all(ticks[:left] == active) and np.all(ticks[left:] == dim)):
+        raise RuntimeError(f'Incorrect meter shape or colors: {ticks}')
+    return left
+
+
+def check_countdown(levels):
+    if (not levels or levels[0] < 10 or levels[-1] > 4 or len(set(levels)) < 6
+            or any(a < b for a, b in zip(levels, levels[1:]))):
+        raise RuntimeError(f'Expected a shrinking meter down to red, got {levels}')
+
+
+def banner_visible(frame, text):
+    # Match the centered letters even when dimmed. Keep the space above and
+    # below them clear of stale meter pixels or a second pause title.
+    left = 128 - 4 * len(text)
+    letters = np.hstack([art.letter(art.FONT[ch]) for ch in text])
+    return (not frame[:11, 68:188].any() and not frame[19:26, 68:188].any()
+            and np.array_equal(frame[11:19, left:256-left] != 0, letters != 0))
+
+
+def check_number(frame, x, y, text):
+    tiles = np.hstack([art.letter(art.FONT[ch]) for ch in text])
+    expected = rgb565(art.IVORY)[tiles]
+    actual = frame[y:y+8, x:x+8*len(text)] & 0xffdf
+    if not np.array_equal(actual, expected):
+        raise RuntimeError(f'Expected visible HUD digits {text} at {x}, {y}')
+
+
+def check_header(frame, room, score, lives):
+    check_number(frame, 50, 6, f'{room:02d}')
+    check_number(frame, 190, 18, f'{score * 1000:07d}')
+    # Each full or depleted heart uses ink 2 on its second row.
+    hearts = frame[19, 14:68:9] & 0xffdf
+    expected = [rgb565(art.RUBY if i < lives else art.DIM)[2] for i in range(6)]
+    if not np.array_equal(hearts, expected):
+        raise RuntimeError(f'Expected {lives} live hearts, got {hearts}')
 
 
 def make_media(folder, root, chapters, title):
@@ -83,11 +150,6 @@ class Runner:
         self.sym = symbols(root)
         self.chapters = chapters
         self.names = {v.index: v.name for v in chapters.values()}
-        self.masks = {}
-        for key, (_, _, _, sprite) in PROMPTS.items():
-            artwork = root / 'data/sprites' / f'{sprite}.gfx_sprite' / '0.png'
-            with Image.open(artwork) as img:
-                self.masks[key] = np.any(np.asarray(img.convert('RGB')) != [255, 0, 255], axis=2)
         self.key = self.frame = None
         core = self.core = c.CDLL(str(core_path))
         self.callbacks = []
@@ -140,7 +202,7 @@ class Runner:
         return self.word(self.sym['GLOBAL.currentFrame'])
 
     def check_video(self):
-        # Use an interval without HUD or arrows. Each test frame has a unique
+        # Use an interval without a move. Each test frame has a unique
         # shade in an eight-frame loop, so we can see clipping and stale frames.
         last = None
         changes = []
@@ -151,11 +213,13 @@ class Runner:
             video = self.frame[26:186, :]
             color = int(video[0, 0])
             if (video.shape != (160, 256) or not np.all(video == color)
-                    or self.frame[:26].any() or self.frame[186:].any()):
+                    or self.frame[:26, 68:188].any() or self.frame[186:].any()):
                 raise RuntimeError(f'Clipped or torn NTSC picture at tick {tick}')
             # RGB565 with the SNES five-bit green field shifted left one.
             if color not in range(9, 9 + 8 * 64, 64):
                 raise RuntimeError(f'Unexpected video color {color:#06x}')
+            if tick == 100:
+                check_header(self.frame, 1, 0, 6)
             if color != last:
                 if last is not None:
                     if color != 9 + (last - 9 + 64) % 512:
@@ -171,7 +235,7 @@ class Runner:
     def launch(self, scene):
         taps = menu_keys(scene)
         for tick in range(max(taps) + 1):
-            self.run(PROMPTS[taps[tick]][0] if tick in taps else None)
+            self.run(PROMPTS[taps[tick]] if tick in taps else None)
         first = playback(self.chapters, scene or 1)[0].name
         for _ in range(180):
             self.run()
@@ -196,11 +260,31 @@ class Runner:
         return self.word(dp + 28), self.ram[dp + 34]
 
     def visible(self, key):
-        _, x, y, _ = PROMPTS[key]
-        # A source-matching silhouette distinguishes mirrored arrows and the
-        # two action icons, even during fades. Use each row's background shade.
-        patch = self.frame[y:y+32, x:x+32]
-        return np.array_equal(patch != self.frame[y:y+32, :1], self.masks[key])
+        # Compare silhouettes during chapter fades. In particular, mirrored
+        # arrows and the two action icons must not be interchangeable.
+        return np.array_equal(self.frame[2:26, 108:148] != 0, CUES[key] != 0)
+
+    def check_hud(self):
+        # Let the first Feet window run almost to timeout. The regular route
+        # below still tests a press halfway through this same decision.
+        move = self.chapters['csno_move02']
+        levels = []
+        for _ in range(3 * move.length + 30):
+            self.run()
+            frame = self.clock()
+            if self.chapter() != move.name:
+                break
+            if 12 <= frame < move.end:
+                if not np.array_equal(self.frame[2:26, 108:148] & 0xffdf, CUES[move.key]):
+                    raise RuntimeError(f'Wrong Feet colors or geometry at {frame}')
+                video = self.frame[26:186]
+                if not np.all(video == video[0, 0]):
+                    raise RuntimeError(f'Prompt obscures the movie at frame {frame}')
+                levels.append(meter(self.frame))
+            if frame >= move.end - 2:
+                break
+        check_countdown(levels)
+        print('HUD countdown and Feet colors passed', file=sys.stderr)
 
     def play(self, move, expected, button=None, failure=False):
         """Check both the on-screen cue and its actual outcome through the end of the clip."""
@@ -217,9 +301,17 @@ class Runner:
             if tap:
                 if not seen:
                     raise RuntimeError(f'{move.name}: no {move.key} icon by frame {frame}')
+                # Very short clips can still be fading in. At full brightness
+                # verify actual HUD digits and hearts against the player state.
+                if np.array_equal(self.frame[2:26, 108:148] & 0xffdf, CUES[move.key]):
+                    room = self.ram[self.sym['GLOBAL.currentScene'] & 0x1ffff]
+                    check_header(self.frame, room, score, lives)
                 pressed = True
+            if (pressed and button and not failure and frame >= move.press_at + 4
+                    and self.visible(move.key)):
+                raise RuntimeError(f'{move.name}: prompt lingered after the accepted press')
             last = max(last, frame)
-            self.run(PROMPTS[button][0] if button and tap else None)
+            self.run(PROMPTS[button] if button and tap else None)
             if expected in ('score_entry', 'continue_screen') and self.script_active(expected):
                 break
             if self.chapter() != move.name:
@@ -275,7 +367,7 @@ class Runner:
         retry('csno_move04', 'JOY_BUTTON_B', 'csno_move02')
         # LEFT is ignored on the feet cue. DOWN on an UP cue must fail immediately.
         for tick in range(12):
-            self.run(PROMPTS['JOY_DIR_LEFT'][0] if tick == 7 else None)
+            self.run(PROMPTS['JOY_DIR_LEFT'] if tick == 7 else None)
         for i in range(2, 5):
             move = chapters[f'csno_move{i:02}']
             self.play(move, move.target, move.key)
@@ -321,6 +413,8 @@ class Runner:
         self.run(3)
         for _ in range(20):
             self.run()
+        if not banner_visible(self.frame, 'PAUSED'):
+            raise RuntimeError('Missing or overlapping pause banner')
         frozen = self.clock()
         credits = self.word(self.sym['GLOBAL.credits'])
         for key in (0, 8, 4, 5, 6, 7, 2):
@@ -335,8 +429,18 @@ class Runner:
             self.run()
         if self.clock() <= frozen or not self.visible('JOY_BUTTON_B'):
             raise RuntimeError('Resume failed to restore the prompt and clock')
+        decision = self.save()
+        for key, word in (('JOY_BUTTON_A', 'MISS'), ('JOY_BUTTON_B', 'GOOD')):
+            self.restore(decision)
+            for tick in range(12):
+                self.run(PROMPTS[key] if tick == 0 else None)
+                if banner_visible(self.frame, word):
+                    break
+            else:
+                raise RuntimeError(f'Missing {word} feedback on {key}')
+        self.restore(decision)
         self.play(self.chapters['csno_move02'], 'csno_move03', 'JOY_BUTTON_B')
-        print('Pause, input mask, credit and prompt restoration passed', file=sys.stderr)
+        print('Pause, input mask, credit, prompt restoration and feedback passed', file=sys.stderr)
 
     def check_demo(self):
         # Let the idle timer expire. Snapshot at a visible prompt to test
@@ -399,6 +503,8 @@ class Runner:
                 raise RuntimeError(f'Expected perfect score and six lives, got {self.player()}')
             print('Arcade mode complete with 1,050,000 points and six lives', file=sys.stderr)
         if retries is not None:
+            self.restore(retries)
+            self.check_hud()
             self.restore(retries)
             self.check_pause()
             self.restore(retries)

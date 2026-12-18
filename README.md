@@ -2,7 +2,7 @@
 
 An NTSC SNES port built on the Super Dragon’s Lair Arcade and [Super Road Blaster](https://github.com/snesdev0815/SNES-SuperRoadBlaster) engines. The ROM drives an MSU-1 video stream and separate PCM tracks. Supply your own Cliff Hanger video and audio.
 
-**Use the ROM and media from the same build.** This version changes clip boundaries, input windows, and checkpoints. Rebuild the MSU and PCM files even if an older pack boots.
+**Already using the eight-scene conversion from `31b9abb` or its seek fix?** Replace only `CliffHangerArcade.sfc`. Keep your MSU, PCM tracks and saves. Earlier conversions with different clip boundaries still need a one-time rebuild using the current converter.
 
 ## Getting started
 
@@ -19,6 +19,8 @@ An NTSC SNES port built on the Super Dragon’s Lair Arcade and [Super Road Blas
 | B | Feet | Back |
 | Start | Pause or resume | Spend a credit to continue |
 | Select | Insert a credit, including while paused | Insert a credit |
+
+Watch the strip above the movie for the room, lives, score and next move. Match the D-pad arrow, press **A** for the hand or **B** for the boot. Alternate inputs still work where the arcade game accepts them. The bars shrink toward the center as time runs out. **GOOD** and **MISS** show the result.
 
 Arcade starts with six attempts. A correct press clears the prompt and lets the footage continue to the cut. The wrong moves listed in the game data fail immediately. Unrelated buttons are ignored. A missed prompt fails when its input window closes. A continue restores six attempts at the saved checkpoint and keeps the score.
 

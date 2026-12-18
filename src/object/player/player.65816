@@ -8,12 +8,14 @@
   METHOD init
   rep #$31
   stz.b this.score
+  stz.w moveHud.score
 
   ; A continue restores all six attempts and keeps the earned score.
   METHOD refillLives
   sep #$20
   lda.b #PLAYER.LIFES.DEFAULT
   sta.b this.lifes
+  sta.w moveHud.lives
   rep #$31
   rts
 
@@ -29,6 +31,7 @@
   bcc +
 	lda #9999
 + sta this.score
+  sta.w moveHud.score
   rts
 
   /**
@@ -75,6 +78,7 @@
   sep #$20
   lda this.lifes
   beq _gameOver
+  dec.w moveHud.lives
   dec this.lifes
   beq _gameOver
   clc

@@ -146,6 +146,12 @@ check: all
 	python3 -m unittest tools.test_direction_prompts tools.test_msu_video tools.test_msu_pipeline converter.test_event_prompts
 	python3 tools/generate_playthrough_tests.py --dry-run >/dev/null
 
+# The layouts and tile IDs are generated together. Only the HUD reads them.
+$(builddir)/src/core/move_hud.o: $(builddir)/move-hud/stamp
+$(builddir)/move-hud/stamp: tools/move_hud.py
+	python3 $< $(@D)
+	touch $@
+
 #create necessary directory substructure in build directory
 $(builddirs): $(chapterscripts) $(chapterfolder)/chapter_ld_frames.inc
 	$(MD) $@

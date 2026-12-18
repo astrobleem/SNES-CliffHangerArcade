@@ -58,6 +58,8 @@ python3 tools/check_snes_prompts.py /path/to/snes9x_libretro.so
 python3 tools/check_snes_prompts.py /path/to/snes9x_libretro.so --scene 8
 ```
 
+The build generates the move strip with `tools/move_hud.py` and links its tiles, palettes and sprite layouts into the ROM. The emulator checks the strip above the video, including button cues, alternate inputs, countdown, feedback and pause.
+
 The first command builds the ROM and runs converter, event, preview, and routing checks. The libretro test creates temporary synthetic MSU data and drives the controller through Arcade mode by default. `--scene 1` through `--scene 8` use the actual Scene Select menu. No game footage or SRAM file is required. Redirect the core's stdout to a log for less noise.
 
 For the linked CPU checks, put py65 and tmr4/py65816 on PYTHONPATH and run `python3 tools/check_msu_runtime.py`. These checks simulate MSU registers and DMA queues, including delayed IRQs and failed reads. For Mesen, run `python3 tools/generate_playthrough_tests.py` after building to generate test scripts in `distribution/` using the current symbols.

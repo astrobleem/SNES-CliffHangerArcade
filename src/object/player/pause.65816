@@ -61,14 +61,6 @@ _pause.doPause:
 		  ora.b #BGMODE_PRIORITY_LAYER_3
 		  sta.w ScreenMode
 
-		  ; Keep the live prompt in OAM, hidden beneath the pause overlay.
-		  lda.w MainScreen
-		  and.b #T_OBJ_ENABLE
-		  sta.b this.sprites.saved
-		  lda.w MainScreen
-		  and.b #T_OBJ_ENABLE ~$ff
-		  sta.w MainScreen
-
 		  ;create text layer for pause overlay
 		  rep #$31
 		  NEW Background.textlayer.8x8.CLS.PTR this.textlayer
@@ -89,38 +81,11 @@ _pause.sceneValid:
 _pause.refresh:
 		  lda.w GLOBAL.credits
 		  sta.b this.creditsShown
-		  ;push print args onto stack (deepest=arg.2, shallowest=arg.0)
-		  ;arg.2 = chapter
-		  rep #$31
-		  lda.w GLOBAL.currentChapter
-		  pha
-
-		  ;arg.1 = lives, arg.0 = score (from Player singleton)
-		  sep #$20
-		  jsr abstract.Iterator.reset
-		  lda.b #OBJID.Player
-		  jsr abstract.Iterator.each.byId
-		  bcc _pause.noPlayer
-		    rep #$31
-		    CALL Player.getLifeCount.MTD iterator.target
-		    pha
-		    CALL Player.getScore.MTD iterator.target
-		    pha
-		    bra _pause.printOverlay
-_pause.noPlayer:
-		  rep #$31
-		  pea 0
-		  pea 0
-
-_pause.printOverlay:
-		  ;draw pause overlay (print reads args from stack into argument.0-2)
+		  ; The HUD keeps displaying the score and hearts while paused.
 		  CALL Background.textlayer.8x8.clear.MTD this.textlayer
 		  lda #T_pause.PTR
 		  CALL Background.textlayer.8x8.print.MTD this.textlayer
 		  CALL Background.textlayer.8x8.flush.MTD this.textlayer
-		  pla
-		  pla
-		  pla
 		  jmp _pause.noPauseToggle
 
 _pause.doUnpause:
@@ -138,10 +103,9 @@ _pause.doUnpause:
 		  lda.b this.screenMode.saved
 		  sta.w ScreenMode
 
-		  ; Restore sprites without changing the current video buffer.
+		  ; Hide BG3 without changing the current video buffer.
 		  lda.w MainScreen
-		  and.b #(T_BG3_ENABLE | T_OBJ_ENABLE) ~$ff
-		  ora.b this.sprites.saved
+		  and.b #T_BG3_ENABLE ~$ff
 		  sta.w MainScreen
 
 		  rep #$31
