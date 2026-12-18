@@ -29,6 +29,7 @@ GLOBAL.currentScene			db
 GLOBAL.pauseSceneNameIdx	dw
 GLOBAL.sceneRow					dw	;one-based scene number, also index of the next scene
 GLOBAL.gameMode					dw	;0=playing, 1=title demonstration
+GLOBAL.msuDataSeekStarted db
 VARS_end							ds 0
 .ends
 
