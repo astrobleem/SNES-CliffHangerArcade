@@ -1,0 +1,42 @@
+name: Publish Cliff Hanger Arcade rom-v0.1
+on:
+  push:
+    branches: [master]
+    paths: [".github/workflows/publish-rom-v0.1.yml"]
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'astrobleem/SNES-CliffHangerArcade' && github.event.before == 'f574e4b09b6e3b68ebb071700d61184790f90d79'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested ROM, publish it and compare the public download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: astrobleem/SNES-CliffHangerArcade
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/git/blobs/aa2392b06c2c6f9ad68e419f19fe49b0b34f4574" > candidate.json
+          jq -er '.content' candidate.json | base64 --decode > CliffHangerArcade.sfc
+          echo "6a5ee202b6e72f70929f67a4e37b9f68735f90866ddb767051bc5897b7a2702a  CliffHangerArcade.sfc" | sha256sum --check
+          cat >notes.md <<'NOTES'
+          [**Download CliffHangerArcade.sfc**](https://github.com/astrobleem/SNES-CliffHangerArcade/releases/download/rom-v0.1/CliffHangerArcade.sfc)
+          
+          **Already using the eight-scene conversion from [31b9abb](https://github.com/astrobleem/SNES-CliffHangerArcade/commit/31b9abb4981292605e9ad1f57614085bab50adbf) or its seek fix?** Replace only `CliffHangerArcade.sfc`. Keep the MSU video, numbered PCM tracks and saves. Older conversions with different clip boundaries need a one-time rebuild.
+          
+          The new HUD puts the room, hearts, score and next move above the movie. Each bright heart is one life. Follow the D-pad arrow, press A for hands or B for feet. The bars count down until the move closes. This release also fixes pending MSU-1 seeks when restarting playback.
+          
+          **First install** — Use the [build and conversion guide](https://github.com/astrobleem/SNES-CliffHangerArcade/blob/rom-v0.1/BUILD.md) with your own media. The download contains only the ROM. MSU video and PCM audio are required.
+          
+          Tested in Snes9x with generated video through all eight scenes, 194 prompts and two alternate inputs. The full run finished with 1,050,000 points and six lives. Pause, missed moves, retries, continues and the idle demo also passed. This build still needs a physical console test.
+          
+          SHA-256 of the ROM
+          
+          `6a5ee202b6e72f70929f67a4e37b9f68735f90866ddb767051bc5897b7a2702a`
+          NOTES
+          gh release create rom-v0.1 --target f574e4b09b6e3b68ebb071700d61184790f90d79 --title "Cliff Hanger Arcade v0.1 – Move HUD" --notes-file notes.md --latest CliffHangerArcade.sfc
+          gh release view rom-v0.1 --json url,assets --jq '{url,files:[.assets[]|{name,size,digest}]}'
+          curl -fsSL --retry 5 --retry-all-errors --max-time 50 'https://github.com/astrobleem/SNES-CliffHangerArcade/releases/download/rom-v0.1/CliffHangerArcade.sfc' -o download.sfc
+          cmp CliffHangerArcade.sfc download.sfc
+          echo "6a5ee202b6e72f70929f67a4e37b9f68735f90866ddb767051bc5897b7a2702a  download.sfc" | sha256sum --check
